@@ -106,7 +106,14 @@ All notable changes to the Zero-Cost A2A Customer Support System will be documen
 - Added 200 synthetic intent cases, balanced across four labels and five scenarios, with semantic review by Codex.
 - Added a strict offline dataset validator and Pytest coverage for valid, malformed, and boundary inputs.
 - Corrected six language mismatches after Codex checked all 32 multilingual cases. Enforced four cases of each ambiguity subtype per intent and added offline tests for incorrect distributions.
-- Documented the labeling policy, review status, reproducible checks, and dataset fingerprint. Human review and model evaluation remain pending.
+- Documented the labeling policy, reproducible checks, and dataset fingerprint. The user manually confirmed four highlighted cases after the full Codex review and formally approved all 200 existing cases and labels. Formal evaluation remains pending.
+
+### Phase 5.5.2.1 — Benchmark Runner
+
+- Added a standalone runner for the existing keyword and LLM classifiers, with sequential execution, versioned raw JSON, and explicit subset and partial-run metadata.
+- Distinguished LLM operation timeouts from the classification deadline and recorded per-case failures without keyword fallback.
+- Technically accepted within the offline scope after 22 runner tests, 43 dataset tests, and 322 existing offline regression tests passed. Pytest collected 426 cases, of which 387 distinct offline tests passed and 39 service-dependent tests were excluded. Dataset validation passed for all 200 cases, the five-case keyword smoke subset completed, and `git diff --check` passed. Dataset v1, production code, and dependencies were unchanged.
+- Deferred external cancellation hardening and single-snapshot dataset validation and hashing until before formal full-dataset LLM evaluation. See the [verification commands and accepted limitations](benchmarks/README.md#accepted-offline-verification). Live LLM runner verification is pending. Formal model accuracy and comparison results are unavailable. Phase 5.5.2 remains incomplete, with 5.5.2.2 Accuracy and Scoring next.
 
 ## [0.4.0] — Supervisor Architecture
 

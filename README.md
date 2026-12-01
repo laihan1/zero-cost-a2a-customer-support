@@ -36,7 +36,7 @@ Phases 1–4 are complete. Phase 4 was published via Git tag `v0.4.0` at commit 
 - 361 automated tests passed
 - No paid AI API dependency
 
-Phase 5.4.6 live verification was committed and pushed as `0a6fbe0`. It verified model-unloaded and warm routing, fallback during an actual Ollama outage, automatic recovery, and keyword-only operation offline. The Phase 5.4.7 documentation checkpoint was committed as `ccf4cc8` after regression verification on `0a6fbe0`. Phase 5.5.0.6 environment documentation and content review are complete. The Phase 5.5.1 benchmark foundation is implemented and pending review. Phase 5.5.2 and subsequent benchmarking require explicit user approval.
+Phase 5.4.6 live verification was committed and pushed as `0a6fbe0`. It verified model-unloaded and warm routing, fallback during an actual Ollama outage, automatic recovery, and keyword-only operation offline. The Phase 5.4.7 documentation checkpoint was committed as `ccf4cc8` after regression verification on `0a6fbe0`. Phase 5.5.0.6 environment documentation and content review are complete. Phase 5.5.1 is complete and Dataset v1 has user approval. Phase 5.5.2.1 is implemented and technically accepted within its offline scope. Phase 5.5.2.2 Accuracy and Scoring is next. Phase 5.5.2 remains incomplete, and live LLM runner verification requires separate approval.
 
 ### Phase 5.1 Local LLM Environment (Previous Laptop)
 
@@ -553,9 +553,20 @@ These migration smoke tests cover six selected cases. General classification acc
 ### Phase 5.5.1 Benchmark Foundation
 
 The [intent benchmark dataset](benchmarks/README.md) contains 200 synthetic
-messages, with 50 per intent. Codex completed semantic review. Human review,
-model scoring, and latency measurement remain pending. The schema validator
-and tests run offline.
+messages, with 50 per intent. Codex reviewed all 200 cases. The user manually
+confirmed four highlighted cases and formally approved Dataset v1 in full.
+The schema validator and tests run offline.
+
+### Phase 5.5.2.1 Benchmark Runner
+
+The runner collects standalone keyword or local LLM classifications in
+versioned JSON. Its CLI defaults to a five-case subset. See the [benchmark
+usage and result schema](benchmarks/README.md#run-the-benchmark). The user
+accepted the offline implementation after 387 distinct offline tests passed
+and the five-case keyword smoke run completed. See the [verification commands
+and accepted limitations](benchmarks/README.md#accepted-offline-verification).
+Live LLM runner verification is pending. Formal model accuracy and comparison
+results are unavailable.
 
 ## Current Limitations
 
