@@ -106,7 +106,7 @@ Released baseline: Phase 4 completed and published via Git tag `v0.4.0` at commi
 
 Current branch: `feature/phase-5-local-llm`. The Phase 5.4.7 documentation checkpoint was committed as `ccf4cc8` after regression verification on `0a6fbe0`. Local and remote HEAD matched at `ccf4cc89dbe13a13b237453e63cefca139b48dbf` at the Phase 5.5.0.6 pre-check.
 
-Phase 5.5.0.6 environment documentation and content review are complete. Phase 5.5.1 is complete and Dataset v1 has user approval. Phase 5.5.2.1 is implemented and technically accepted within its offline scope. Phase 5.5.2.2 Accuracy and Scoring is next. Phase 5.5.2 remains incomplete, and live LLM runner verification requires separate approval.
+Phase 5.5.0.6 environment documentation and content review are complete. Phase 5.5.1 is complete and Dataset v1 has user approval. Phase 5.5.2.1 is implemented and technically accepted within its offline scope. Phase 5.5.2.2 Accuracy and Scoring is implemented and technically accepted within its offline scope. Phase 5.5.2 remains incomplete, and live LLM runner verification requires separate approval.
 
 Implemented agents:
 
@@ -271,6 +271,8 @@ Standalone classifier:
 Validate the fixed [benchmark dataset](benchmarks/README.md) offline before evaluation. Supply only each case's message to inference and preserve the dataset version used for scoring.
 
 See the [accepted offline verification and open limitations](benchmarks/README.md#accepted-offline-verification). Harden external cancellation and validate and hash one dataset snapshot before formal full-dataset LLM evaluation. Live LLM runner verification remains pending, and formal accuracy and comparison results are unavailable.
+
+Use the [offline scoring contract](benchmarks/README.md#offline-scoring) for Phase 5.5.2.2. Only structurally complete, approved Dataset v1 results qualify as full-dataset inputs. Eligibility provides no independent verification of inference or the comparison protocol. Phase 5.5.2.3 Model Comparison is planned and has not started. Follow the [formal evaluation prerequisites](ROADMAP.md#phase-552-and-subsequent-benchmarking) before full-dataset LLM evaluation.
 
 Models for future benchmarking:
 

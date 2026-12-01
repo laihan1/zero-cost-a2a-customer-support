@@ -160,7 +160,8 @@ A complete 200-case run requires `status: "complete"`,
 coverage independently of classification success. Raw results support later
 scoring. Phase 5.5.2.1 is implemented and technically accepted within its
 offline scope. Phase 5.5.2 remains incomplete. Phase 5.5.2.2 Accuracy and
-Scoring is next.
+Scoring is also implemented and technically accepted within its offline scope.
+Phase 5.5.2.3 Model Comparison is planned and has not started.
 
 ## Accepted offline verification
 
@@ -223,3 +224,132 @@ Before formal full-dataset LLM evaluation, harden external cancellation
 and test interrupted persistence and environment restoration. Validate and
 hash a single dataset snapshot. These changes are deferred from the accepted
 Phase 5.5.2.1 offline scope.
+
+
+## Offline scoring
+
+From the repository root in the project virtual environment, score an existing
+runner result using the commands below. Replace the example path with the raw
+result file. The standalone scorer uses Python's standard library and local dataset and configuration helpers. It reads raw runner JSON without importing the runner or classifiers. It requires no inference, services, or network access.
+
+```powershell
+python -m benchmarks.score_intents --help
+python -m benchmarks.score_intents --input benchmarks/results/intent-keyword-example.json
+```
+
+The CLI accepts runner schema v1. It checks all fields, case statuses, numeric
+types, and mode and model consistency. It verifies a single local Dataset v1
+snapshot against the approved LF-normalized SHA-256 and checks each recorded
+case against the selected dataset prefix, including its order, expected intent,
+scenario, language, and subtype. It rejects duplicate JSON keys, duplicate case
+IDs, non-finite or negative latency, and inconsistent counts. A partial run may
+have zero attempts or a null termination. A terminal case error, when recorded,
+must be the last row and must agree with the partial run's termination.
+
+### Numeric representation
+
+The scorer parses fractional and exponent JSON tokens as `Decimal`. It
+validates signs and compares the configured timeout with the classification
+deadline before converting accepted values to floats. This prevents a
+negative input such as `-1e-999` from passing as rounded negative zero.
+Latency and temperature accept mathematical zero, including signed zero.
+Timeout and deadline must be strictly positive. A nonzero value must
+convert to a finite, nonzero float. Subnormal floats are accepted when the
+conversion remains nonzero. The scorer rejects numeric overflow, underflow
+to zero, NaN, Infinity, booleans in numeric fields, and invalid types.
+Integer-only fields still require JSON integers. Output uses ordinary JSON
+numbers.
+
+### Metrics and denominators
+
+- Attempted equals valid predictions plus recorded failures. Valid predictions
+  equal correct plus incorrect valid predictions. Unattempted selected cases
+  equal selected minus attempted.
+- Overall accuracy is correct divided by attempted. Valid-prediction accuracy
+  is correct divided by valid predictions. Failure rate and valid prediction
+  rate use attempted as their denominator. Every recorded failed attempt counts
+  once, including an interrupted or unexpected runner error. Abort metadata
+  alone adds no attempt. Zero denominators produce JSON `null`.
+- Groups report the same counts and rates by expected intent, scenario, language,
+  and applicable ambiguity subtype. Empty groups remain visible.
+- Precision is TP / (TP + FP), recall is TP / (TP + FN), and F1 is
+  2TP / (2TP + FP + FN) for each intent. A recorded failure adds a false
+  negative for its expected intent and no false positive. Macro F1 averages
+  all four intent F1 values. If any F1 is undefined, Macro F1 is `null` and
+  the output lists those labels. A label with no actual examples but at least
+  one false positive has F1 of zero.
+- The confusion matrix has actual-label rows and predicted-label columns
+  ordered as order, refund, product, and support, plus a fifth prediction
+  column for failures. Matrix cells sum to the attempted count.
+- Latency summaries separately cover all recorded attempts and valid predictions.
+  Each includes count, minimum, maximum, arithmetic mean, median, and P95 in
+  milliseconds. P95 uses the value at one-based rank `ceil(0.95 × n)` in the
+  ascending sorted sample. Empty samples have count zero and null statistics.
+  The scorer does not infer cold or warm starts.
+- Failure counts preserve operational categories, including HTTP operation
+  timeouts and classification deadlines. Recorded interruptions and unexpected
+  runner errors are counted in a separate terminal category.
+
+### Scoring output schema v1
+
+The CLI prints a short summary and exclusively creates
+`benchmarks/results/score-v1-<raw-result-sha256>.json`. Output is deterministic
+UTF-8 JSON and uses the existing Git ignore rule. The raw input remains
+unchanged. Exit codes are 0 for success, 2 for an invalid CLI invocation or
+input schema, and 1 for I/O errors or an existing output.
+
+After a handled write or close failure, the scorer attempts to remove only
+the incomplete file created by that invocation. It checks file identity
+before deletion, leaves existing or replaced outputs in place, and reports
+cleanup failures. The identity check and deletion are separate, non-atomic
+operations. Forced process termination or power loss can leave a partial file.
+
+| Top-level field | Content |
+| --- | --- |
+| `schema_version` | Scoring schema version, currently 1 |
+| `source` | Raw input basename, exact byte SHA-256, and runner schema version |
+| `dataset` | Approved dataset version and normalized SHA-256 |
+| `execution` | Original mode, model, coverage, status, counters, Git provenance, UTC timestamp, Python and Ollama versions, and effective LLM configuration |
+| `evaluation_eligibility` | Status and reasons, including `dataset_subset` or `partial_run` |
+| `counts`, `rates`, `groups` | Overall and grouped classification results |
+| `per_intent`, `macro_f1`, `macro_f1_undefined_labels` | Intent-level classification metrics and four-label aggregate |
+| `confusion_matrix`, `latency_ms`, `failure_counts` | Prediction and failure distribution, timing summaries, and error counts |
+
+`full_dataset_eligible` requires a complete valid run with 200 selected,
+attempted, and recorded cases and all approved IDs in order. Operational
+classification failures may occur in an eligible run. Subsets and all partial
+runs produce `diagnostic_only`, including a partial run with a terminal error
+on the 200th case. Eligibility describes structural coverage. Authentic
+inference, a trusted execution environment, and compliance with a model
+comparison protocol require independent evidence.
+
+### Offline verification
+
+The accepted offline run passed 95 scoring tests, 22 runner tests, 43 dataset
+tests, and 322 existing offline regression tests. Those four batches contain
+482 distinct passes. Pytest collected 521 tests, including 39 service-dependent
+integration tests excluded from the offline runs. Synthetic full-dataset
+fixtures exercised structural eligibility. All 200 Dataset v1 cases passed
+validation, and the approved LF-normalized SHA-256 remains
+`f10f766b376f2c3fc6d9d92da201e4f75361cb949638fc39275e0e231d053f75`.
+
+From the repository root, the verification commands were:
+
+```powershell
+$env:LLM_ENABLED = 'false'
+& .\.venv\Scripts\python.exe -B -m pytest tests/test_benchmark_scoring.py -q -p no:cacheprovider
+& .\.venv\Scripts\python.exe -B -m pytest tests/test_benchmark_runner.py -q -p no:cacheprovider
+& .\.venv\Scripts\python.exe -B -m pytest tests/test_benchmark_dataset.py -q -p no:cacheprovider
+& .\.venv\Scripts\python.exe -B -m pytest tests/ -q -p no:cacheprovider --ignore=tests/test_integration.py --ignore=tests/test_product_agent.py --ignore=tests/test_refund_agent.py --ignore=tests/test_structured_integration.py --ignore=tests/test_supervisor_integration.py --ignore=tests/test_benchmark_runner.py --ignore=tests/test_benchmark_dataset.py --ignore=tests/test_benchmark_scoring.py
+& .\.venv\Scripts\python.exe -B -m pytest tests/ --collect-only -q -p no:cacheprovider
+& .\.venv\Scripts\python.exe -B -m benchmarks.validate_dataset
+```
+
+The existing keyword diagnostic selected and attempted five cases. It
+recorded five valid predictions, one correct, four incorrect, and zero failed.
+Overall accuracy and valid-prediction accuracy were both 20%. Macro F1 was
+`null` and eligibility was `diagnostic_only`. These values apply only to the
+five-case prefix. Representative full-dataset accuracy and formal model
+comparisons remain unavailable. Both the raw and scored artifacts were
+preserved byte for byte. See the [roadmap prerequisites](../ROADMAP.md#phase-552-and-subsequent-benchmarking)
+before formal full-dataset LLM evaluation.

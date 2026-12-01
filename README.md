@@ -36,7 +36,7 @@ Phases 1–4 are complete. Phase 4 was published via Git tag `v0.4.0` at commit 
 - 361 automated tests passed
 - No paid AI API dependency
 
-Phase 5.4.6 live verification was committed and pushed as `0a6fbe0`. It verified model-unloaded and warm routing, fallback during an actual Ollama outage, automatic recovery, and keyword-only operation offline. The Phase 5.4.7 documentation checkpoint was committed as `ccf4cc8` after regression verification on `0a6fbe0`. Phase 5.5.0.6 environment documentation and content review are complete. Phase 5.5.1 is complete and Dataset v1 has user approval. Phase 5.5.2.1 is implemented and technically accepted within its offline scope. Phase 5.5.2.2 Accuracy and Scoring is next. Phase 5.5.2 remains incomplete, and live LLM runner verification requires separate approval.
+Phase 5.4.6 live verification was committed and pushed as `0a6fbe0`. It verified model-unloaded and warm routing, fallback during an actual Ollama outage, automatic recovery, and keyword-only operation offline. The Phase 5.4.7 documentation checkpoint was committed as `ccf4cc8` after regression verification on `0a6fbe0`. Phase 5.5.0.6 environment documentation and content review are complete. Phase 5.5.1 is complete and Dataset v1 has user approval. Phase 5.5.2.1 is implemented and technically accepted within its offline scope. Phase 5.5.2.2 Accuracy and Scoring is implemented and technically accepted within its offline scope. Phase 5.5.2 remains incomplete, and live LLM runner verification requires separate approval.
 
 ### Phase 5.1 Local LLM Environment (Previous Laptop)
 
@@ -567,6 +567,10 @@ and the five-case keyword smoke run completed. See the [verification commands
 and accepted limitations](benchmarks/README.md#accepted-offline-verification).
 Live LLM runner verification is pending. Formal model accuracy and comparison
 results are unavailable.
+
+### Phase 5.5.2.2 Accuracy and Scoring
+
+The [offline scorer](benchmarks/README.md#offline-scoring) validates raw runner JSON against approved Dataset v1 and writes versioned metrics and coverage metadata. The user accepted its offline scope after 482 distinct offline tests passed. The existing five-case keyword result remains diagnostic-only. See the [verification record and limitations](benchmarks/README.md#offline-verification). Formal model accuracy and comparison results remain unavailable.
 
 ## Current Limitations
 

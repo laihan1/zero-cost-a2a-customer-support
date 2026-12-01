@@ -9,7 +9,7 @@ The project demonstrates practical AI engineering, multi-agent communication, in
 ## Current Progress
 
 - Development stage: Phases 1–4 complete. Phase 4 was published via Git tag `v0.4.0` at commit `cf17927`.
-- Phase 5.4.6 live verification is committed and pushed as `0a6fbe0`. The Phase 5.4.7 documentation checkpoint was committed as `ccf4cc8` after regression verification on `0a6fbe0`. Phase 5.5.0.6 environment documentation and content review are complete. Phase 5.5.1 is complete and Dataset v1 has user approval. Phase 5.5.2.1 is implemented and technically accepted within its offline scope. Phase 5.5.2.2 Accuracy and Scoring is next. Phase 5.5.2 remains incomplete, and live LLM runner verification requires separate approval.
+- Phase 5.4.6 live verification is committed and pushed as `0a6fbe0`. The Phase 5.4.7 documentation checkpoint was committed as `ccf4cc8` after regression verification on `0a6fbe0`. Phase 5.5.0.6 environment documentation and content review are complete. Phase 5.5.1 is complete and Dataset v1 has user approval. Phase 5.5.2.1 is implemented and technically accepted within its offline scope. Phase 5.5.2.2 Accuracy and Scoring is implemented and technically accepted within its offline scope. Phase 5.5.2 remains incomplete, and live LLM runner verification requires separate approval.
 - Implemented agents: 5
 - Planned agents: 5
 - Desktop migration regression: 361/361 passed in 30.45 s with inference disabled and the model unloaded. The previous laptop passed 361/361 in 5.10 s for Phase 5.4.7 and 361/361 in 5.59 s during the Phase 5.4.6 Ollama outage.
@@ -209,9 +209,18 @@ See the [benchmark foundation](benchmarks/README.md) for the schema, quotas, rev
 Phase 5.5.2 remains incomplete. Live evaluation requires separate user approval.
 
 - [x] 5.5.2.1 — Benchmark Runner. Implemented and technically accepted within the offline scope. See the [verification record](benchmarks/README.md#accepted-offline-verification).
-- [ ] 5.5.2.2 — Accuracy and Scoring. Next phase.
-- [ ] Harden external cancellation and validate and hash a single dataset snapshot before formal full-dataset LLM evaluation. See the [accepted limitations](benchmarks/README.md#accepted-limitations-and-deferred-hardening).
-- [ ] Verify the LLM runner live with separate approval. Formal model accuracy and comparison results are unavailable.
+- [x] 5.5.2.2 — Accuracy and Scoring. Implemented and technically accepted within the offline scope. See the [scoring contract](benchmarks/README.md#offline-scoring).
+- [ ] 5.5.2.3 — Model Comparison. Next planned phase, not started.
+
+Prerequisites before formal full-dataset LLM evaluation:
+
+- [ ] Harden runner external cancellation handling.
+- [ ] Add tests for interrupted partial-result persistence and environment restoration after interruption.
+- [ ] Validate and fingerprint a single runner dataset snapshot.
+- [ ] Verify the LLM runner live with separate approval.
+- [ ] Obtain approval for the formal model comparison protocol.
+
+Formal model accuracy and comparison results are unavailable.
 
 - [ ] Measure overall, per-intent, and per-scenario accuracy using the reviewed dataset.
 - [ ] Compare cold-start and warm inference latency. Evaluate the 400-character input limit and 15-second LLM routing deadline.

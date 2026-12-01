@@ -115,6 +115,13 @@ All notable changes to the Zero-Cost A2A Customer Support System will be documen
 - Technically accepted within the offline scope after 22 runner tests, 43 dataset tests, and 322 existing offline regression tests passed. Pytest collected 426 cases, of which 387 distinct offline tests passed and 39 service-dependent tests were excluded. Dataset validation passed for all 200 cases, the five-case keyword smoke subset completed, and `git diff --check` passed. Dataset v1, production code, and dependencies were unchanged.
 - Deferred external cancellation hardening and single-snapshot dataset validation and hashing until before formal full-dataset LLM evaluation. See the [verification commands and accepted limitations](benchmarks/README.md#accepted-offline-verification). Live LLM runner verification is pending. Formal model accuracy and comparison results are unavailable. Phase 5.5.2 remains incomplete, with 5.5.2.2 Accuracy and Scoring next.
 
+### Phase 5.5.2.2 — Accuracy and Scoring
+
+- Added a standalone offline scorer for runner result schema v1, with dataset verification, grouped metrics, failure accounting, latency summaries, and structural full-dataset eligibility.
+- Fixed negative numeric underflow by validating JSON decimal values before float conversion. Added best-effort cleanup of incomplete score files after handled write failures while retaining exclusive output creation.
+- Passed 95 scoring tests, 22 runner tests, 43 dataset tests, and 322 existing offline regression tests. The 482 distinct offline passes and 39 service-dependent exclusions account for all 521 collected tests. All 200 dataset cases passed validation, and the original five-case keyword diagnostic artifacts were preserved.
+- Technically accepted within the offline scope. See the [reproduction commands and limitations](benchmarks/README.md#offline-verification). Phase 5.5.2 remains incomplete. Phase 5.5.2.3 Model Comparison is planned and has not started.
+
 ## [0.4.0] — Supervisor Architecture
 
 ### Added
