@@ -9,7 +9,7 @@ The project demonstrates practical AI engineering, multi-agent communication, in
 ## Current Progress
 
 - Development stage: Phases 1–4 complete. Phase 4 was published via Git tag `v0.4.0` at commit `cf17927`.
-- Phase 5.4.6 live verification is committed and pushed as `0a6fbe0`. The Phase 5.4.7 documentation checkpoint was committed as `ccf4cc8` after regression verification on `0a6fbe0`. Phase 5.5.0.6 environment documentation and content review are complete. Phase 5.5.1 is complete and Dataset v1 has user approval. Phase 5.5.2.1 is implemented and technically accepted within its offline scope. Phase 5.5.2.2 Accuracy and Scoring is implemented and technically accepted within its offline scope. Phase 5.5.2 remains incomplete, and live LLM runner verification requires separate approval.
+- Phase 5.4.6 live verification is committed and pushed as `0a6fbe0`. The Phase 5.4.7 documentation checkpoint was committed as `ccf4cc8` after regression verification on `0a6fbe0`. Phase 5.5.0.6 environment documentation and content review are complete. Phase 5.5.1 is complete and Dataset v1 has user approval. Phase 5.5.2.1 is implemented and technically accepted within its offline scope. Phase 5.5.2.2 Accuracy and Scoring is implemented and technically accepted within its offline scope. Phase 5.5.2 remains incomplete. Live runner verification is technically accepted for both Qwen3 candidates.
 - Implemented agents: 5
 - Planned agents: 5
 - Desktop migration regression: 361/361 passed in 30.45 s with inference disabled and the model unloaded. The previous laptop passed 361/361 in 5.10 s for Phase 5.4.7 and 361/361 in 5.59 s during the Phase 5.4.6 Ollama outage.
@@ -206,23 +206,26 @@ See the [benchmark foundation](benchmarks/README.md) for the schema, quotas, rev
 
 #### Phase 5.5.2 and Subsequent Benchmarking
 
-Phase 5.5.2 and Phase 5.5.2.3 remain incomplete. Live evaluation requires separate user approval.
+Phase 5.5.2 and Phase 5.5.2.3 remain incomplete. Formal full-dataset LLM evaluation requires separate user approval.
 
 - [x] 5.5.2.1 — Benchmark Runner. Implemented and technically accepted within the offline scope. See the [verification record](benchmarks/README.md#accepted-offline-verification).
 - [x] 5.5.2.2 — Accuracy and Scoring. Implemented and technically accepted within the offline scope. See the [scoring contract](benchmarks/README.md#offline-scoring).
 - [ ] 5.5.2.3 — Model Comparison.
   - [x] 5.5.2.3.1 — Runner Hardening. Implemented and technically accepted within the [Windows offline scope](benchmarks/README.md#phase-55231-runner-hardening).
-  - [ ] 5.5.2.3.2 — Live LLM Runner Verification. Next, not started.
-  - [ ] 5.5.2.3.3 — Model Comparison Protocol. Pending.
+  - [ ] 5.5.2.3.2 — Live LLM Runner Verification. Technically accepted for both candidates. Documentation closeout complete, Git closeout pending. See the [live verification record](benchmarks/README.md#phase-55232-live-llm-runner-verification).
+  - [ ] 5.5.2.3.3 — Model Comparison Protocol. Next, not started.
   - [ ] 5.5.2.3.4 — Full Dataset Benchmark. Pending.
   - [ ] 5.5.2.3.5 — Results Analysis and Acceptance. Pending.
 
 Prerequisites before formal full-dataset LLM evaluation:
 
 - [x] Verify runner cancellation, interrupted persistence, environment restoration, and single-snapshot dataset validation and fingerprinting offline.
-- [ ] Obtain separate approval for live Ollama operations. Verify the actual server version, installed model identities, GPU acceleration and offloading, controlled cold and warm inference, and scorer compatibility with actual LLM runner output.
-- [ ] Obtain separate approval to download Qwen3 8B if required.
-- [ ] Obtain acceptance of the formal model comparison protocol.
+- [x] Obtain approval and complete live technical verification of server, model identities, GPU offload, cold and warm inference, and scorer compatibility for both candidates.
+- [x] Obtain separate approval and download the exact `qwen3:8b-q4_K_M` tag.
+- [ ] Establish and obtain approval for a formal protocol covering the keyword baseline, `qwen3:4b`, `qwen3:8b-q4_K_M`, and the fixed approved 200-case dataset.
+  - Record model identities and effective configuration. Define repeatability, run ordering, cold and warm conditions, failure handling, and stop conditions.
+  - Define accuracy, macro F1, confusion matrix, operational failure metrics, latency, and a consistent CPU, GPU, RAM, and VRAM measurement method.
+  - Define artifact provenance and integrity, model selection criteria, and limitations of the synthetic balanced dataset.
 - [ ] Obtain separate approval to unlock and execute full-dataset LLM runs. The LLM CLI limit remains 199 cases.
 
 Formal model accuracy and comparison results are unavailable.

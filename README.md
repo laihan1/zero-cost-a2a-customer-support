@@ -18,9 +18,7 @@ The Supervisor routes requests using either deterministic keywords or the local 
 
 ## Current Development Status
 
-Phase 5.5.2.3.1 Runner Hardening is technically accepted within the Windows
-offline scope. Phase 5.5.2.3.2 Live LLM Runner Verification is next and awaits
-separate approval.
+Phase 5.5.2.3.2 is technically accepted for both Qwen3 candidates. Documentation closeout is complete and Git closeout is pending. Phase 5.5.2.3.3 Model Comparison Protocol is next.
 
 Phases 1–4 are complete. Phase 4 was published via Git tag `v0.4.0` at commit `cf17927`.
 
@@ -40,7 +38,7 @@ Phases 1–4 are complete. Phase 4 was published via Git tag `v0.4.0` at commit 
 - 361 automated tests passed
 - No paid AI API dependency
 
-Phase 5.4.6 live verification was committed and pushed as `0a6fbe0`. It verified model-unloaded and warm routing, fallback during an actual Ollama outage, automatic recovery, and keyword-only operation offline. The Phase 5.4.7 documentation checkpoint was committed as `ccf4cc8` after regression verification on `0a6fbe0`. Phase 5.5.0.6 environment documentation and content review are complete. Phase 5.5.1 is complete and Dataset v1 has user approval. Phase 5.5.2.1 is implemented and technically accepted within its offline scope. Phase 5.5.2.2 Accuracy and Scoring is implemented and technically accepted within its offline scope. Phase 5.5.2 remains incomplete, and live LLM runner verification requires separate approval.
+Phase 5.4.6 live verification was committed and pushed as `0a6fbe0`. It verified model-unloaded and warm routing, fallback during an actual Ollama outage, automatic recovery, and keyword-only operation offline. The Phase 5.4.7 documentation checkpoint was committed as `ccf4cc8` after regression verification on `0a6fbe0`. Phase 5.5.0.6 environment documentation and content review are complete. Phase 5.5.1 is complete and Dataset v1 has user approval. Phase 5.5.2.1 is implemented and technically accepted within its offline scope. Phase 5.5.2.2 Accuracy and Scoring is implemented and technically accepted within its offline scope. Phase 5.5.2 remains incomplete. Formal benchmark execution requires separate approval.
 
 ### Phase 5.1 Local LLM Environment (Previous Laptop)
 
@@ -569,7 +567,7 @@ usage and result schema](benchmarks/README.md#run-the-benchmark). The user
 accepted the offline implementation after 387 distinct offline tests passed
 and the five-case keyword smoke run completed. See the [verification commands
 and accepted limitations](benchmarks/README.md#accepted-offline-verification).
-Live LLM runner verification is pending. Formal model accuracy and comparison
+Live LLM runner verification is technically accepted. Formal model accuracy and comparison
 results are unavailable.
 
 ### Phase 5.5.2.2 Accuracy and Scoring
@@ -584,9 +582,17 @@ one dataset snapshot, preserves recoverable case records during cancellation,
 and publishes complete JSON files without overwriting existing results.
 Interrupted runs remain diagnostic-only. The [benchmark verification record](benchmarks/README.md#phase-55231-runner-hardening)
 documents both corrected defects, the reproduction commands, and persistence
-limits. Live LLM runner verification is next and requires separate approval.
+limits.
 The 199-case LLM limit remains in place, and formal comparison results are
 unavailable.
+
+### Phase 5.5.2.3.2 Live LLM Runner Verification
+
+The user accepted `qwen3:4b` and `qwen3:8b-q4_K_M` for technical feasibility.
+Each completed nine live classifications within the 15-second deadline,
+offloaded 37/37 layers through ROCm HIP, and produced a five-case subset
+with `diagnostic_only` scoring. See the [live verification record](benchmarks/README.md#phase-55232-live-llm-runner-verification) for model identities,
+results, resource limits, and artifact hashes. Formal comparison is pending.
 
 ## Current Limitations
 

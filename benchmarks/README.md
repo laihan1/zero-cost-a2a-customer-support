@@ -301,11 +301,151 @@ The service-dependent files are `tests/test_integration.py`,
   or power loss can prevent a result from being saved. The temporary-file
   identity check and deletion are separate operations. Exclusive publication
   does not guarantee crash durability. POSIX publication remains unverified.
-- Live LLM runner verification and formal benchmark results remain pending.
+- The following phase verified live runner feasibility. Formal benchmark results remain pending.
   The LLM CLI limit remains 199 cases. Follow the
   [roadmap prerequisites](../ROADMAP.md#phase-552-and-subsequent-benchmarking)
   before full-dataset LLM evaluation.
 
+
+## Phase 5.5.2.3.2 Live LLM Runner Verification
+
+The user technically accepted both candidates on December 2, 2026, at commit
+`6b990adba6ea0f877ae5e3a4a059f7e38ad78b60`. Documentation closeout is complete
+and Git closeout is pending. The preceding Windows offline baseline was
+513 distinct tests passed, 39 service-dependent exclusions and 552 collected.
+Documentation closeout reran the offline validator for all 200 Dataset v1 cases.
+
+### Environment and configuration
+
+Windows 11 Pro, Ryzen 5 7500F, approximately 31.6 GiB visible system RAM,
+AMD Radeon RX 7600 XT with 16,368 MiB dedicated VRAM, driver
+`32.0.32029.2010`, Python 3.13.15, and Ollama CLI and server 0.40.19.
+
+| Exact tag | Format | Quantization | Size (bytes) | Model digest |
+| --- | --- | --- | ---: | --- |
+| `qwen3:4b` | GGUF | Q4_K_M | 2,497,293,931 | `359d7dd4bcdab3d86b87d73ac27966f4dbb9f5efdfcc75d34a8764a09474fae7` |
+| `qwen3:8b-q4_K_M` | GGUF | Q4_K_M | 5,225,388,164 | `500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41` |
+
+The approved 8B pull took 146.52 seconds, including digest verification and
+manifest writing. The Ollama server model store was
+`C:\Users\zhenhan\.ollama\models`. C: had 40.70 GiB free before the pull
+and 35.19 GiB afterward. The installed 4B digest was unchanged.
+
+Both runs applied process-local settings. `LLM_MODEL` used the exact tag above.
+
+```text
+LLM_ENABLED=true
+LLM_BASE_URL=http://localhost:11434
+LLM_TIMEOUT=15
+LLM_TEMPERATURE=0
+LLM_NUM_CTX=2048
+LLM_NUM_PREDICT=64
+LLM_THINK=false
+LLM_KEEP_ALIVE=10m
+```
+
+The HTTP client applied a 15-second operation timeout. The runner separately
+applied a cooperative 15-second classification deadline.
+
+### Probe and runner results
+
+The probes used the existing classifier through the runner deadline path.
+Only the customer message was passed to classification. The candidate was
+non-resident before Cold and was confirmed resident before each Warm probe.
+Cold measures end-to-end classification including model loading. Pure model
+loading time was not independently measured.
+
+| Probe | Customer message | Expected | 4B prediction | 4B (ms) | 8B prediction | 8B (ms) |
+| --- | --- | --- | --- | ---: | --- | ---: |
+| Cold | Could you tell me when the parcel I already bought will reach my building? | order | order | 6299.19 | order | 6453.79 |
+| Warm 1 | Please refund the payment for the lamp I sent back this morning. | refund | refund | 682.03 | refund | 693.90 |
+| Warm 2 | Is the copper-colored travel mug available in a larger size? | product | product | 691.78 | product | 731.01 |
+| Warm 3 | Can I reach your support team on a public holiday? | support | support | 687.56 | support | 779.35 |
+
+The existing LLM runner selected and attempted the first five Dataset v1 cases
+for each model. The runner and scorer both exited successfully in each run.
+
+| Case | Expected | 4B prediction | 4B (ms) | 8B prediction | 8B (ms) |
+| --- | --- | --- | ---: | --- | ---: |
+| intent-001 | order | order | 731.67 | order | 707.80 |
+| intent-002 | order | order | 686.48 | order | 714.67 |
+| intent-003 | order | order | 736.47 | order | 736.47 |
+| intent-004 | order | order | 777.72 | order | 707.08 |
+| intent-005 | order | order | 690.25 | order | 809.83 |
+
+| Measurement | 4B | 8B |
+| --- | ---: | ---: |
+| Warm mean (ms) | 687.12 | 734.75 |
+| Warm median (ms) | 687.56 | 731.01 |
+| Runner mean (ms) | 724.52 | 735.17 |
+| Runner median (ms) | 731.67 | 714.67 |
+| Runner p95 (ms) | 777.72 | 809.83 |
+| Verification wall time (s) | 26.76 | 28.62 |
+
+The 4B wall time excludes preflight and the 8B wall time excludes download.
+Each run recorded nine classification requests and nine corresponding HTTP
+200 responses. All four probes were correct, and all five runner predictions
+were valid and correct. Timeouts, retries, and keyword fallbacks were zero.
+Both raw runs record `status=complete`, `dataset_coverage=subset`, and
+`termination=null`. Both scores record `diagnostic_only` with
+`dataset_subset`. Source filenames and hashes, dataset fingerprints,
+case counts, and latency summaries reconciled with the raw files.
+
+### GPU and resource evidence
+
+Both live runs logged the ROCm HIP backend on the RX 7600 XT and
+`offloaded 37/37 layers to GPU`. The loaded context was 2,048.
+
+| Measurement | 4B | 8B |
+| --- | ---: | ---: |
+| Ollama-reported `size_vram` (bytes) | 2,876,160,081 | 5,282,505,686 |
+| Adapter dedicated baseline / sampled peak (GiB) | 2.54 / 5.40 | 3.44 / 8.71 |
+| Adapter shared baseline / sampled peak (MiB) | 344 / 448 | 452 / 570 |
+| System available RAM baseline / sampled minimum (MiB) | 16,639 / 13,741 | 16,094 / 10,916 |
+| System CPU sampled range (%) | 24.4–57.1 | 20.4–68.9 |
+| Approximate sampling interval (s) | 2.4 | 1.04 in the stable segment |
+| Inference child sampled peak working set (GiB) | Unverified | 4.86 |
+| Inference child sampled peak private memory (GiB) | Unverified | 4.94 |
+
+Adapter-wide measurements include unrelated processes. Ollama `size_vram`
+reports model allocation. Sampled peaks may miss brief excursions, and the
+runs used different baselines and sampling intervals. GPU Engine utilization
+and shared GPU memory capacity were not independently verified. The 4B
+process sampling did not include the inference child. The 8B sampling
+identified `llama-server.exe` as a child of the Ollama server. The user
+accepted these non-blocking resource limitations for technical feasibility.
+The formal comparison requires a consistent resource monitoring method.
+
+### Preliminary comparison
+
+The 8B warm mean was 47.63 ms higher, the runner mean was 10.65 ms higher,
+and Ollama reported approximately 1.84 times the VRAM allocation. These are
+small-sample diagnostic observations. Eighteen requests covered the same
+nine messages across both models. The five Dataset v1 cases all expect
+`order`. Full-dataset accuracy, statistically established performance
+differences and final model selection remain open.
+
+### Diagnostic artifact provenance
+
+All six files below are local and Git-ignored under `benchmarks/results/`.
+Each raw file represents a subset run and each corresponding scorer output
+has `diagnostic_only` eligibility. The scorer records the source filename and
+raw SHA-256. The files were hash-checked before and after documentation
+closeout.
+
+| Run | File | SHA-256 |
+| --- | --- | --- |
+| Keyword, no model, raw | `intent-keyword-2ff3a6bbe0a54485b0cbd39dba7fe75e.json` | `eda74d233b0f14d15902e85e24b7952c95e76e669d3bfc74697b27d9c1ee9faa` |
+| Keyword, no model, score | `score-v1-eda74d233b0f14d15902e85e24b7952c95e76e669d3bfc74697b27d9c1ee9faa.json` | `34cb1f0a399dba84c967fa4f0374fa99be9be8648dbca6f59f93f8c2398977d6` |
+| `qwen3:4b` raw | `intent-llm-9779d2ff3c244bf2ae26deb51cd3922a.json` | `9d0b727ca3865c30e623c8f93b35cc7f8c06ee909435d46693c1961d610b0236` |
+| `qwen3:4b` score | `score-v1-9d0b727ca3865c30e623c8f93b35cc7f8c06ee909435d46693c1961d610b0236.json` | `0dc7a15931ba6551a9b3601047b8cdcbab1d15eca282c1a316e8169fc5b838f8` |
+| `qwen3:8b-q4_K_M` raw | `intent-llm-f67723ba6b3e4fe6964fbebd71beb0f1.json` | `82ec33c48a871df12fc59f7d13e448fe3344e821184fe736fdc1db3bd18b0e26` |
+| `qwen3:8b-q4_K_M` score | `score-v1-82ec33c48a871df12fc59f7d13e448fe3344e821184fe736fdc1db3bd18b0e26.json` | `8cee7d528f56872421d377988f44b92b9a82ad9f55b8773acc72e2221d5bf286` |
+
+The approved Dataset v1 SHA-256 remains
+`f10f766b376f2c3fc6d9d92da201e4f75361cb949638fc39275e0e231d053f75`.
+The [roadmap approval gates](../ROADMAP.md#phase-552-and-subsequent-benchmarking)
+apply before full-dataset LLM evaluation. The CLI limit remains 199 cases.
 
 ## Offline scoring
 

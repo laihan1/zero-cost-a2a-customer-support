@@ -128,7 +128,13 @@ All notable changes to the Zero-Cost A2A Customer Support System will be documen
 - Reproduced and corrected two blocking defects in targeted offline tests. Bounded row recovery and row-derived counts and termination preserve scorable prefixes when case recording is interrupted. Capturing the primary execution exception before runner finalization preserves it when secondary cleanup fails.
 - Made observable external cancellation take precedence over the classification deadline, retained separate HTTP timeout reporting, and verified independent attempts to restore the environment and persist results. Published closed temporary files without overwriting existing results on Windows. POSIX publication remains unverified.
 - Passed 53 runner, 43 dataset, 95 scorer, and 322 existing offline regression tests. The 513 distinct passes and 39 service-dependent exclusions account for all 552 collected cases. All 200 dataset cases passed validation and both diagnostic artifacts were preserved.
-- Technically accepted within the [Windows offline scope](benchmarks/README.md#phase-55231-runner-hardening). Live LLM runner verification is next and requires separate approval. The 199-case LLM limit remains active.
+- Technically accepted within the [Windows offline scope](benchmarks/README.md#phase-55231-runner-hardening). Live LLM runner verification was the next planned step at this checkpoint. The 199-case LLM limit remained active.
+
+### Phase 5.5.2.3.2 — Live LLM Runner Verification
+
+- Technically accepted `qwen3:4b` and `qwen3:8b-q4_K_M` after nine valid classifications per model with zero timeouts, retries, or keyword fallbacks. Both used ROCm HIP and offloaded 37/37 layers.
+- Verified scorer compatibility for both five-case Dataset v1 subsets. Each produced five correct `order` predictions and scored as `diagnostic_only`. See the [live verification record](benchmarks/README.md#phase-55232-live-llm-runner-verification).
+- Completed documentation closeout and verified Dataset v1 and six diagnostic artifacts. Git closeout is pending. The formal comparison protocol is next, and the 199-case LLM limit remains active.
 
 ## [0.4.0] — Supervisor Architecture
 
