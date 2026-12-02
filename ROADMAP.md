@@ -206,19 +206,24 @@ See the [benchmark foundation](benchmarks/README.md) for the schema, quotas, rev
 
 #### Phase 5.5.2 and Subsequent Benchmarking
 
-Phase 5.5.2 remains incomplete. Live evaluation requires separate user approval.
+Phase 5.5.2 and Phase 5.5.2.3 remain incomplete. Live evaluation requires separate user approval.
 
 - [x] 5.5.2.1 — Benchmark Runner. Implemented and technically accepted within the offline scope. See the [verification record](benchmarks/README.md#accepted-offline-verification).
 - [x] 5.5.2.2 — Accuracy and Scoring. Implemented and technically accepted within the offline scope. See the [scoring contract](benchmarks/README.md#offline-scoring).
-- [ ] 5.5.2.3 — Model Comparison. Next planned phase, not started.
+- [ ] 5.5.2.3 — Model Comparison.
+  - [x] 5.5.2.3.1 — Runner Hardening. Implemented and technically accepted within the [Windows offline scope](benchmarks/README.md#phase-55231-runner-hardening).
+  - [ ] 5.5.2.3.2 — Live LLM Runner Verification. Next, not started.
+  - [ ] 5.5.2.3.3 — Model Comparison Protocol. Pending.
+  - [ ] 5.5.2.3.4 — Full Dataset Benchmark. Pending.
+  - [ ] 5.5.2.3.5 — Results Analysis and Acceptance. Pending.
 
 Prerequisites before formal full-dataset LLM evaluation:
 
-- [ ] Harden runner external cancellation handling.
-- [ ] Add tests for interrupted partial-result persistence and environment restoration after interruption.
-- [ ] Validate and fingerprint a single runner dataset snapshot.
-- [ ] Verify the LLM runner live with separate approval.
-- [ ] Obtain approval for the formal model comparison protocol.
+- [x] Verify runner cancellation, interrupted persistence, environment restoration, and single-snapshot dataset validation and fingerprinting offline.
+- [ ] Obtain separate approval for live Ollama operations. Verify the actual server version, installed model identities, GPU acceleration and offloading, controlled cold and warm inference, and scorer compatibility with actual LLM runner output.
+- [ ] Obtain separate approval to download Qwen3 8B if required.
+- [ ] Obtain acceptance of the formal model comparison protocol.
+- [ ] Obtain separate approval to unlock and execute full-dataset LLM runs. The LLM CLI limit remains 199 cases.
 
 Formal model accuracy and comparison results are unavailable.
 

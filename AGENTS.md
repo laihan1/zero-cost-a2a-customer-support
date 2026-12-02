@@ -270,9 +270,9 @@ Standalone classifier:
 
 Validate the fixed [benchmark dataset](benchmarks/README.md) offline before evaluation. Supply only each case's message to inference and preserve the dataset version used for scoring.
 
-See the [accepted offline verification and open limitations](benchmarks/README.md#accepted-offline-verification). Harden external cancellation and validate and hash one dataset snapshot before formal full-dataset LLM evaluation. Live LLM runner verification remains pending, and formal accuracy and comparison results are unavailable.
+Phase 5.5.2.3.1 Runner Hardening is implemented and technically accepted within the Windows offline scope, with 513 distinct offline tests passed. Use the [runner hardening record](benchmarks/README.md#phase-55231-runner-hardening) for the single-snapshot, cancellation, case accounting, and exclusive publication contracts and their limits. Phase 5.5.2.3.2 Live LLM Runner Verification is next and requires separate approval. The LLM CLI limit remains 199 cases.
 
-Use the [offline scoring contract](benchmarks/README.md#offline-scoring) for Phase 5.5.2.2. Only structurally complete, approved Dataset v1 results qualify as full-dataset inputs. Eligibility provides no independent verification of inference or the comparison protocol. Phase 5.5.2.3 Model Comparison is planned and has not started. Follow the [formal evaluation prerequisites](ROADMAP.md#phase-552-and-subsequent-benchmarking) before full-dataset LLM evaluation.
+Use the [offline scoring contract](benchmarks/README.md#offline-scoring) for Phase 5.5.2.2. Only structurally complete, approved Dataset v1 results qualify as full-dataset inputs. Eligibility provides no independent verification of inference or the comparison protocol. Phases 5.5.2 and 5.5.2.3 remain incomplete, and formal accuracy and comparison results are unavailable. Follow the [formal evaluation prerequisites](ROADMAP.md#phase-552-and-subsequent-benchmarking) before full-dataset LLM evaluation.
 
 Models for future benchmarking:
 

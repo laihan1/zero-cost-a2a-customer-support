@@ -138,7 +138,7 @@ metadata object, and the ordered `cases` array.
 | `llm_config`, `classification_deadline_seconds` | Effective LLM settings and classification budget. Both are `null` in keyword mode. The config's `timeout` is the HTTPX operation timeout setting. |
 | `dataset_case_count`, `selected_case_count`, `attempted_case_count` | Dataset size, selected prefix size, and number of recorded attempts |
 | `dataset_coverage` | `subset` for a selected prefix or `full` when all 200 cases were selected |
-| `status`, `termination` | `complete` when every selected case was attempted or `partial` when the run stopped early. Termination is `null`, `interrupted`, or `unexpected_runner_error`. |
+| `status`, `termination` | `complete` after all selected cases are recorded and execution finalization and environment restoration succeed. An interrupted classification run remains `partial` even if every selected case has a row. Termination is `interrupted` or `unexpected_runner_error` only when the corresponding terminal row is present. Otherwise it is `null`. |
 
 Each case records `case_id`, `expected_intent`, `predicted_intent`,
 `scenario`, `subtype`, `language`, `mode`, `model`,
@@ -158,12 +158,13 @@ For a five-case smoke test, `status: "complete"` with
 A complete 200-case run requires `status: "complete"`,
 `dataset_coverage: "full"`, and 200 attempts. Status describes execution
 coverage independently of classification success. Raw results support later
-scoring. Phase 5.5.2.1 is implemented and technically accepted within its
-offline scope. Phase 5.5.2 remains incomplete. Phase 5.5.2.2 Accuracy and
-Scoring is also implemented and technically accepted within its offline scope.
-Phase 5.5.2.3 Model Comparison is planned and has not started.
+scoring. See the [current runner hardening record](#phase-55231-runner-hardening)
+and the [remaining model comparison steps](../ROADMAP.md#phase-552-and-subsequent-benchmarking).
 
 ## Accepted offline verification
+
+This is the historical Phase 5.5.2.1 verification record. The latest counts
+are in [Accepted Windows offline verification](#accepted-windows-offline-verification).
 
 | Check | Verified result |
 | --- | --- |
@@ -205,25 +206,105 @@ The historical 246-test baseline came from an earlier verification batch.
 Its command and test IDs are unavailable, so the individual 76-case
 difference has not been reconstructed.
 
-## Accepted limitations and deferred hardening
+## Phase 5.5.2.3.1 Runner Hardening
 
-- External cancellation outside the per-case exception handler may leave
-  `status: "partial"` with a `null` termination field.
-- Persistence of results on external interruption and restoration of the
-  environment after that interruption have no dedicated automated tests.
-- Dataset validation and fingerprint calculation read the file separately.
-  Replacing the file between reads could cause validation and hashing to
-  observe different contents.
-- Cooperative cancellation can extend measured latency beyond the
-  configured classification deadline.
-- Forced process termination may prevent partial results from being written.
-- Live LLM runner verification and formal model evaluation are pending.
-  Formal model accuracy and comparison results are unavailable.
+Implemented and technically accepted within the Windows offline verification
+scope. The runner validates and fingerprints one captured UTF-8 dataset
+snapshot. It normalizes CRLF and CR to LF for the fingerprint, matching the
+scorer and preserving the approved Dataset v1 digest and original case contents.
 
-Before formal full-dataset LLM evaluation, harden external cancellation
-and test interrupted persistence and environment restoration. Validate and
-hash a single dataset snapshot. These changes are deferred from the accepted
-Phase 5.5.2.1 offline scope.
+Observable external cancellation takes precedence over the classification
+deadline. HTTP operation timeouts and classification deadlines retain their
+existing error categories. Recorded rows determine the attempted count and
+termination. If recording is interrupted, the runner makes one recovery attempt
+for an available outcome when its row is absent. It keeps the recorded dataset
+prefix without duplicating rows. An interrupted classification run stays
+`partial` and scores as `diagnostic_only` even when all selected cases have rows.
+
+Two blocking defects were reproduced before correction and verified with
+targeted offline regression tests:
+
+- An interruption at case append could lose a recoverable outcome or leave
+  termination metadata that the scorer rejected. Bounded row recovery and
+  reconciliation from recorded rows correct both paths.
+- Runner finalization could replace the original classification exception. The
+  runner now captures the primary exception before finalization. Secondary
+  finalization, restoration, and persistence failures are reported while the
+  primary exception remains observable.
+
+Environment restoration and result persistence are attempted independently.
+Restoration preserves the original values and presence or absence of
+`LLM_ENABLED` and `LLM_MODEL` where possible. The runner serializes valid JSON,
+writes it to a securely created temporary file in the destination directory,
+and closes the file before exclusive publication. Publication preserves existing
+destinations. The Windows branch was verified, and the implemented POSIX branch
+awaits testing on a POSIX host.
+
+### Accepted Windows offline verification
+
+These results are from implementation acceptance on Python 3.13.15. The
+documentation closeout used file integrity checks and dataset validation.
+
+| Check | Accepted result | Pytest time |
+| --- | ---: | ---: |
+| Runner | 53 passed | 0.71 s |
+| Dataset | 43 passed | 0.39 s |
+| Scorer | 95 passed | 0.20 s |
+| Existing offline regression | 322 passed | 6.38 s |
+| Distinct offline tests | 513 passed | |
+| Full collection | 552 collected | 0.44 s |
+| Service-dependent collection | 39 excluded from execution | 0.13 s |
+| Dataset validator | All 200 cases passed | |
+
+The 513 distinct passes comprise the previous 482-test baseline, 21 initial
+hardening tests, and 10 targeted correction tests. All 31 additions are runner
+tests. The four test batches are disjoint. The regression batch excludes the
+three separately executed benchmark suites and the five service-dependent
+files listed below. On Windows the offline batch ran outside the filesystem
+sandbox to allow asyncio to create its local socket pair. LLM tests used
+simulated inference.
+
+```powershell
+$env:LLM_ENABLED='false'
+$excluded=@('integration','product_agent','refund_agent','structured_integration','supervisor_integration')
+$benchmark=@('benchmark_runner','benchmark_dataset','benchmark_scoring')
+foreach ($suite in $benchmark) {
+  Write-Output "Suite: test_$suite.py"
+  .\.venv\Scripts\python.exe -B -m pytest "tests/test_$suite.py" -q -p no:cacheprovider
+  if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
+$ignore=($excluded + $benchmark) | ForEach-Object { "--ignore=tests/test_$_.py" }
+Write-Output "Existing offline regression"
+.\.venv\Scripts\python.exe -B -m pytest tests/ -q -p no:cacheprovider @ignore
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+Write-Output "Full test collection"
+.\.venv\Scripts\python.exe -B -m pytest tests/ --collect-only -q -p no:cacheprovider | Select-Object -Last 2
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+Write-Output "Service-dependent test collection"
+$serviceTests=$excluded | ForEach-Object { "tests/test_$_.py" }
+.\.venv\Scripts\python.exe -B -m pytest @serviceTests --collect-only -q -p no:cacheprovider | Select-Object -Last 2
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+.\.venv\Scripts\python.exe -B -m benchmarks.validate_dataset
+```
+
+The service-dependent files are `tests/test_integration.py`,
+`tests/test_product_agent.py`, `tests/test_refund_agent.py`,
+`tests/test_structured_integration.py`, and `tests/test_supervisor_integration.py`.
+
+### Accepted runner limitations
+
+- Cooperative cancellation depends on the classification dependency returning
+  control. A dependency that clears cancellation state may prevent detection.
+  Cancellation and cleanup can extend latency beyond the classification
+  deadline. Client cancellation does not establish that Ollama stopped generating.
+- Case-record recovery is bounded. Forced termination, repeated interruption,
+  or power loss can prevent a result from being saved. The temporary-file
+  identity check and deletion are separate operations. Exclusive publication
+  does not guarantee crash durability. POSIX publication remains unverified.
+- Live LLM runner verification and formal benchmark results remain pending.
+  The LLM CLI limit remains 199 cases. Follow the
+  [roadmap prerequisites](../ROADMAP.md#phase-552-and-subsequent-benchmarking)
+  before full-dataset LLM evaluation.
 
 
 ## Offline scoring

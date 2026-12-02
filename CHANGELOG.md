@@ -120,7 +120,15 @@ All notable changes to the Zero-Cost A2A Customer Support System will be documen
 - Added a standalone offline scorer for runner result schema v1, with dataset verification, grouped metrics, failure accounting, latency summaries, and structural full-dataset eligibility.
 - Fixed negative numeric underflow by validating JSON decimal values before float conversion. Added best-effort cleanup of incomplete score files after handled write failures while retaining exclusive output creation.
 - Passed 95 scoring tests, 22 runner tests, 43 dataset tests, and 322 existing offline regression tests. The 482 distinct offline passes and 39 service-dependent exclusions account for all 521 collected tests. All 200 dataset cases passed validation, and the original five-case keyword diagnostic artifacts were preserved.
-- Technically accepted within the offline scope. See the [reproduction commands and limitations](benchmarks/README.md#offline-verification). Phase 5.5.2 remains incomplete. Phase 5.5.2.3 Model Comparison is planned and has not started.
+- Technically accepted within the offline scope. See the [reproduction commands and limitations](benchmarks/README.md#offline-verification). At that checkpoint, Phase 5.5.2.3 Model Comparison was the next planned phase.
+
+### Phase 5.5.2.3.1 — Runner Hardening
+
+- Validated and fingerprinted one Dataset v1 snapshot with scorer-compatible normalization. Preserved the approved fingerprint and result schema v1.
+- Reproduced and corrected two blocking defects in targeted offline tests. Bounded row recovery and row-derived counts and termination preserve scorable prefixes when case recording is interrupted. Capturing the primary execution exception before runner finalization preserves it when secondary cleanup fails.
+- Made observable external cancellation take precedence over the classification deadline, retained separate HTTP timeout reporting, and verified independent attempts to restore the environment and persist results. Published closed temporary files without overwriting existing results on Windows. POSIX publication remains unverified.
+- Passed 53 runner, 43 dataset, 95 scorer, and 322 existing offline regression tests. The 513 distinct passes and 39 service-dependent exclusions account for all 552 collected cases. All 200 dataset cases passed validation and both diagnostic artifacts were preserved.
+- Technically accepted within the [Windows offline scope](benchmarks/README.md#phase-55231-runner-hardening). Live LLM runner verification is next and requires separate approval. The 199-case LLM limit remains active.
 
 ## [0.4.0] — Supervisor Architecture
 

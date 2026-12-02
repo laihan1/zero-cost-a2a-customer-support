@@ -18,6 +18,10 @@ The Supervisor routes requests using either deterministic keywords or the local 
 
 ## Current Development Status
 
+Phase 5.5.2.3.1 Runner Hardening is technically accepted within the Windows
+offline scope. Phase 5.5.2.3.2 Live LLM Runner Verification is next and awaits
+separate approval.
+
 Phases 1–4 are complete. Phase 4 was published via Git tag `v0.4.0` at commit `cf17927`.
 
 - Five operational agents
@@ -571,6 +575,18 @@ results are unavailable.
 ### Phase 5.5.2.2 Accuracy and Scoring
 
 The [offline scorer](benchmarks/README.md#offline-scoring) validates raw runner JSON against approved Dataset v1 and writes versioned metrics and coverage metadata. The user accepted its offline scope after 482 distinct offline tests passed. The existing five-case keyword result remains diagnostic-only. See the [verification record and limitations](benchmarks/README.md#offline-verification). Formal model accuracy and comparison results remain unavailable.
+
+### Phase 5.5.2.3.1 Runner Hardening
+
+The user technically accepted the runner hardening within the Windows offline
+scope after 513 distinct tests passed. The runner validates and fingerprints
+one dataset snapshot, preserves recoverable case records during cancellation,
+and publishes complete JSON files without overwriting existing results.
+Interrupted runs remain diagnostic-only. The [benchmark verification record](benchmarks/README.md#phase-55231-runner-hardening)
+documents both corrected defects, the reproduction commands, and persistence
+limits. Live LLM runner verification is next and requires separate approval.
+The 199-case LLM limit remains in place, and formal comparison results are
+unavailable.
 
 ## Current Limitations
 

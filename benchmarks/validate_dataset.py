@@ -80,14 +80,27 @@ def _validate_case(case: object, index: int) -> None:
 
 def load_dataset(path: Path = DATASET_PATH) -> list[dict]:
     """Return validated cases in file order with their original message text."""
+    return validate_dataset_snapshot(read_dataset_snapshot(path))
+
+
+def read_dataset_snapshot(path: Path) -> str:
+    """Read and decode one dataset snapshot without changing its line endings."""
+    try:
+        return path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise DatasetValidationError("Dataset must be valid UTF-8.") from None
+    except (OSError, ValueError):
+        raise DatasetValidationError("Dataset could not be read or decoded.") from None
+
+
+def validate_dataset_snapshot(text: str) -> list[dict]:
+    """Validate the captured text and preserve the original case contents."""
     try:
         dataset = json.loads(
-            path.read_bytes().decode("utf-8"),
+            text,
             object_pairs_hook=_reject_duplicate_keys,
             parse_constant=_reject_non_json_constant,
         )
-    except UnicodeDecodeError:
-        raise DatasetValidationError("Dataset must be valid UTF-8.") from None
     except json.JSONDecodeError as exc:
         raise DatasetValidationError(
             f"Malformed JSON at line {exc.lineno}, column {exc.colno}."
