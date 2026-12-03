@@ -136,6 +136,13 @@ All notable changes to the Zero-Cost A2A Customer Support System will be documen
 - Verified scorer compatibility for both five-case Dataset v1 subsets. Each produced five correct `order` predictions and scored as `diagnostic_only`. See the [live verification record](benchmarks/README.md#phase-55232-live-llm-runner-verification).
 - Completed documentation closeout and verified Dataset v1 and six diagnostic artifacts. Git closeout is pending. The formal comparison protocol is next, and the 199-case LLM limit remains active.
 
+### Phase 5.5.2.3.3 — Formal Comparison Protocol
+
+- Accepted Checkpoints A–E within the offline scope. Froze protocol v1.0 and verified the guarded runner, authenticated transport, monitoring, attempt ledger, evidence publication, and deterministic comparison.
+- Integrated the approved calibration snapshot and coordinator-produced evidence with the comparison reader. Separated execution authorization from post-execution evidence verification and kept synthetic outputs isolated from formal recommendations.
+- Closed stop and monitoring validation gaps. Required verified preceding-slot completion before warm-up and validated the first warm-up timestamp against that completion.
+- Accepted 831 offline tests passed, 870 collected, and 39 service-dependent exclusions. Formal execution remains disabled. Phase 5.5.2.3.4 Full Dataset Benchmark is pending live preflight and separate authorization. Cross-process session resumption remains unverified. See the [benchmark closeout](benchmarks/README.md#phase-55233-formal-comparison-protocol).
+
 ## [0.4.0] — Supervisor Architecture
 
 ### Added

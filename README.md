@@ -18,7 +18,7 @@ The Supervisor routes requests using either deterministic keywords or the local 
 
 ## Current Development Status
 
-Phase 5.5.2.3.2 is technically accepted for both Qwen3 candidates. Documentation closeout is complete and Git closeout is pending. Phase 5.5.2.3.3 Model Comparison Protocol is next.
+Phase 5.5.2.3.3 Model Comparison Protocol has offline technical acceptance for Checkpoints A–E. The accepted baseline is 831 tests passed, 870 collected, and 39 service-dependent exclusions. Formal execution remains disabled, and Phase 5.5.2.3.4 Full Dataset Benchmark remains pending.
 
 Phases 1–4 are complete. Phase 4 was published via Git tag `v0.4.0` at commit `cf17927`.
 
@@ -593,6 +593,10 @@ Each completed nine live classifications within the 15-second deadline,
 offloaded 37/37 layers through ROCm HIP, and produced a five-case subset
 with `diagnostic_only` scoring. See the [live verification record](benchmarks/README.md#phase-55232-live-llm-runner-verification) for model identities,
 results, resource limits, and artifact hashes. Formal comparison is pending.
+
+### Phase 5.5.2.3.3 Formal Comparison Protocol
+
+The isolated offline session binds the approved calibration, publishes evidence through the benchmark coordinator, and verifies compatibility with the scorer and comparison reader. The final ordering fix requires verified completion of the preceding slot before warm-up and checks the first warm-up timestamp against that completion. Synthetic sessions carry no formal recommendation. Live preflight and separate execution authorization are still required. Cross-process resumption of a whole session remains unverified. See the [offline acceptance record and live preflight requirements](benchmarks/README.md#phase-55233-formal-comparison-protocol).
 
 ## Current Limitations
 

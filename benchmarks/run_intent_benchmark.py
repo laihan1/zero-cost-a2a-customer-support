@@ -14,11 +14,14 @@ from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import UTC, datetime
 from time import perf_counter_ns
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 
 from agents.supervisor_agent.supervisor_logic import detect_intent
+from benchmarks import formal_intent_run as formal
+from benchmarks.formal_attempt_store import json_bytes, publish, raw_path, sha256, utc_now
 from benchmarks.validate_dataset import (
     CASE_COUNT,
     DATASET_PATH,
@@ -87,9 +90,14 @@ def ollama_version(base_url):
     return None
 
 
-def new_result(mode, config, digest, selected_count):
-    commit = git_output("rev-parse", "HEAD")
-    status = git_output("status", "--porcelain", "--untracked-files=normal")
+def new_result(mode, config, digest, selected_count, control=None):
+    if control is None:
+        commit = git_output("rev-parse", "HEAD")
+        status = git_output("status", "--porcelain", "--untracked-files=normal")
+        version = ollama_version(config.base_url) if config else None
+    else:
+        commit, status = control.context["execution_commit"], ""
+        version = control.ollama_version
     return {
         "schema_version": 1,
         "run": {
@@ -100,7 +108,7 @@ def new_result(mode, config, digest, selected_count):
             "python_version": platform.python_version(),
             "mode": mode,
             "model": config.model if config else None,
-            "ollama_version": ollama_version(config.base_url) if config else None,
+            "ollama_version": version,
             "llm_config": asdict(config) if config else None,
             "classification_deadline_seconds": config.timeout if config else None,
             "started_at_utc": datetime.now(UTC).isoformat(),
@@ -145,10 +153,10 @@ async def classify_with_deadline(message, timeout):
     return prediction
 
 
-def collect_cases(result, cases, classify):
+def collect_cases(result, cases, classify, control=None):
     run = result["run"]
     rows = result["cases"]
-    for case in cases:
+    for sequence, case in enumerate(cases, start=1):
         record = {
             "case_id": case["id"],
             "expected_intent": case["expected_intent"],
@@ -162,6 +170,8 @@ def collect_cases(result, cases, classify):
             "status": "failure",
             "error_category": None,
         }
+        if control is not None and not control.before_case(sequence, case["id"]):
+            return
         start = perf_counter_ns()
         classification_error = None
         try:
@@ -190,6 +200,8 @@ def collect_cases(result, cases, classify):
                 if classification_error is None:
                     raise
                 print(f"Benchmark case recording was interrupted or failed: {exc}", file=sys.stderr)
+        if control is not None and not control.after_case(record):
+            return
 
 
 def record_case(rows, record, start):
@@ -207,6 +219,74 @@ def record_case(rows, record, start):
             except BaseException as exc:
                 print(f"Could not recover benchmark case record: {exc}", file=sys.stderr)
         raise
+
+
+def _publish_receipt(path, attempt, count, execution_error, restoration_error, publication_error,
+                     stop_reason, additional_stop_reasons):
+    publish(path.with_name("runner-exit.json"), json_bytes({
+        "attempt_id": attempt, "ended_at_utc": utc_now(), "raw_name": path.name,
+        "raw_sha256": sha256(path.read_bytes()) if publication_error is None else None,
+        "attempted_case_count": count, "execution_error": type(execution_error).__name__ if execution_error else None,
+        "restoration_error": type(restoration_error).__name__ if restoration_error else None,
+        "publication_error": type(publication_error).__name__ if publication_error else None,
+        "stop_reason": stop_reason, "additional_stop_reasons": additional_stop_reasons,
+    }))
+
+
+def run_offline_keyword(store, claim, context):
+    """Run the deterministic keyword slot through its isolated persistent claim."""
+    pending, _, _ = store.evidence(claim)
+    if (pending["context"] != context or context["slot_id"] != "keyword"
+            or datetime.now(UTC) >= formal.expires_at(context)):
+        raise formal.FormalControlError("Invalid or expired keyword claim.")
+    cases, digest = load_approved_dataset()
+    store.start(claim)
+    result = new_result("keyword", None, digest, len(cases),
+                        SimpleNamespace(context=context, ollama_version=None))
+
+    class Journal:
+        def before_case(self, sequence, case_id):
+            if datetime.now(UTC) >= formal.expires_at(context):
+                store.record(claim, "stop", {"reasons": ["identity_drift"], "sequence": sequence})
+                return False
+            self.current = {"sequence": sequence, "case_id": case_id, "permit_id": uuid4().hex}
+            store.record(claim, "dispatch", self.current)
+            return True
+
+        def after_case(self, row):
+            store.record(claim, "outcome", {**self.current, "outcome": {
+                key: row[key] for key in ("status", "error_category", "classification_latency_ms", "predicted_intent")
+            }})
+            return True
+
+    path = raw_path(store.results, context)
+    execution_error = publication_error = None
+    try:
+        collect_cases(result, cases, detect_intent, Journal())
+    except BaseException as exc:
+        execution_error = exc
+        raise
+    finally:
+        rows = result["cases"]
+        count = len(rows)
+        run = result["run"]
+        run["attempted_case_count"] = count
+        if rows and rows[-1]["error_category"] in TERMINAL_ERRORS:
+            run["termination"] = rows[-1]["error_category"]
+        finished = count == CASE_COUNT and execution_error is None and datetime.now(UTC) < formal.expires_at(context)
+        if finished:
+            run["status"] = "complete"
+        try:
+            write_result(path, result)
+        except OSError as exc:
+            publication_error = exc
+        finally:
+            _publish_receipt(path, context["attempt_id"], count, execution_error, None, publication_error,
+                             None if finished or execution_error else "identity_drift", [])
+    if finished and publication_error is None:
+        store.record(claim, "finish_ack", {"attempted": CASE_COUNT})
+        return 0
+    return 1
 
 
 def write_result(path, result):
@@ -294,14 +374,27 @@ def main(argv=None):
     parser.add_argument("--mode", required=True, choices=("keyword", "llm"))
     parser.add_argument("--model", help="Override LLM_MODEL for this run (LLM mode only).")
     parser.add_argument("--limit", type=int, default=5, help="Select the first N cases (default: 5).")
+    parser.add_argument("--full-dataset", action="store_true", help="Opt into controlled full LLM execution.")
+    parser.add_argument("--formal-context", help="Path to the coordinator's formal execution context.")
     args = parser.parse_args(argv)
-    maximum = CASE_COUNT if args.mode == "keyword" else CASE_COUNT - 1
+    if args.full_dataset or args.formal_context is not None:
+        parser.allow_abbrev = False
+        args = parser.parse_args(argv)
+    if args.full_dataset:
+        if (args.mode != "llm" or args.limit != CASE_COUNT or args.model not in formal.MODELS
+                or not args.formal_context):
+            parser.error("Formal execution requires LLM mode, an approved model, --limit 200 and --formal-context.")
+    elif args.formal_context is not None:
+        parser.error("--formal-context requires --full-dataset.")
+    maximum = CASE_COUNT if args.mode == "keyword" or args.full_dataset else CASE_COUNT - 1
     if not 1 <= args.limit <= maximum:
         parser.error(f"--limit must be between 1 and {maximum} in {args.mode} mode.")
     if args.model is not None and (args.mode != "llm" or not args.model.strip()):
         parser.error("--model must be non-blank and is only valid in LLM mode.")
 
     config = None
+    control = None
+    path = None
     overrides = {}
     try:
         cases, digest = load_approved_dataset()
@@ -310,12 +403,26 @@ def main(argv=None):
             if args.model is not None:
                 overrides["LLM_MODEL"] = args.model
             config = load_llm_config(os.environ | overrides)
+        if args.full_dataset:
+            protocol = REPO_ROOT / "benchmarks" / "FORMAL_COMPARISON_PROTOCOL.md"
+            try:
+                protocol_sha256 = hashlib.sha256(protocol.read_bytes()).hexdigest()
+            except OSError as exc:
+                raise formal.FormalControlError("Cannot verify formal protocol bytes.") from exc
+            context = formal.load_context(
+                args.formal_context, config, digest, git_output("rev-parse", "HEAD"),
+                git_output("status", "--porcelain", "--untracked-files=normal"), protocol_sha256,
+            )
+            path = raw_path(RESULTS_DIR, context)
+            control = formal.FormalControl(context, formal.open_coordinator(context))
     except ValueError as exc:
         parser.error(str(exc))
 
     selected = cases[:args.limit]
-    result = new_result(args.mode, config, digest, len(selected))
-    path = RESULTS_DIR / f"intent-{args.mode}-{uuid4().hex}.json"
+    result_args = (args.mode, config, digest, len(selected))
+    result = new_result(*result_args) if control is None else new_result(*result_args, control)
+    if path is None:
+        path = RESULTS_DIR / f"intent-{args.mode}-{uuid4().hex}.json"
     output_failed = False
     previous = {key: os.environ.get(key) for key in ("LLM_ENABLED", "LLM_MODEL")} if config else {}
     execution_finished = False
@@ -329,11 +436,21 @@ def main(argv=None):
                         return event_loop.run(classify_with_deadline(message, config.timeout))
                 else:
                     classify = detect_intent
-                collect_cases(result, selected, classify)
+                if control is None:
+                    collect_cases(result, selected, classify)
+                else:
+                    collect_cases(result, selected, classify, control)
             except BaseException as exc:
                 execution_error = exc
                 raise
-        execution_finished = True
+        if control is not None and control.stop_reason is None:
+            commit = git_output("rev-parse", "HEAD")
+            status = git_output("status", "--porcelain", "--untracked-files=normal")
+            if commit != control.context["execution_commit"] or status != "":
+                control.stop("identity_drift")
+        execution_finished = control is None or control.finish()
+        if control is not None and control.stop_reason is not None:
+            print(f"Formal attempt stopped: {control.stop_reason}", file=sys.stderr)
     except BaseException as exc:
         if execution_error is not None and exc is not execution_error:
             print(f"Benchmark runner finalization failed: {exc}", file=sys.stderr)
@@ -342,6 +459,7 @@ def main(argv=None):
         raise
     finally:
         restoration_error = None
+        publication_error = None
         try:
             restore_environment(previous)
         except BaseException as exc:
@@ -358,6 +476,7 @@ def main(argv=None):
             try:
                 write_result(path, result)
             except BaseException as exc:
+                publication_error = exc
                 print(f"Could not persist benchmark result: {exc}", file=sys.stderr)
                 for note in getattr(exc, "__notes__", ()):
                     print(note, file=sys.stderr)
@@ -367,9 +486,20 @@ def main(argv=None):
             else:
                 print(f"{run['status']} {run['dataset_coverage']} run: "
                       f"{run['attempted_case_count']}/{CASE_COUNT} dataset cases. {path}")
+            finally:
+                if control is not None:
+                    try:
+                        _publish_receipt(path, context["attempt_id"], len(rows), execution_error, restoration_error,
+                                         publication_error, control.stop_reason, control.additional_stop_reasons)
+                    except BaseException as exc:
+                        print(f"Could not persist formal runner evidence: {exc}", file=sys.stderr)
+                        if execution_error is None and restoration_error is None and publication_error is None:
+                            if not isinstance(exc, OSError):
+                                raise
+                        output_failed = True
         if restoration_error is not None and execution_error is None:
             raise restoration_error
-    return int(output_failed)
+    return int(output_failed or not execution_finished)
 
 
 if __name__ == "__main__":

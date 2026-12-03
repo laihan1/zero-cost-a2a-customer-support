@@ -574,3 +574,21 @@ five-case prefix. Representative full-dataset accuracy and formal model
 comparisons remain unavailable. Both the raw and scored artifacts were
 preserved byte for byte. See the [roadmap prerequisites](../ROADMAP.md#phase-552-and-subsequent-benchmarking)
 before formal full-dataset LLM evaluation.
+
+## Phase 5.5.2.3.3 Formal Comparison Protocol
+
+Checkpoints A–E have offline technical acceptance under the frozen [Formal Comparison Protocol v1.0](FORMAL_COMPARISON_PROTOCOL.md). The accepted Windows baseline is **831 tests passed, 870 collected, and 39 service-dependent exclusions**. Phase 5.5.2.3.4 Full Dataset Benchmark remains pending.
+
+| Checkpoint | Accepted scope |
+|---|---|
+| A | Frozen protocol for the keyword baseline, two Qwen3 candidates, Dataset v1, run order, safety controls, and selection rules |
+| B | Guarded formal runner, case permits, and runner outcome and exit evidence |
+| C | Authenticated loopback transport, Windows monitoring, persistent attempt claims, manifests, and hardware calibration |
+| D | Evidence validation, scorer reconciliation, deterministic comparison and model selection, and comparison CLI |
+| E | Stop-latch and full monitoring-window fixes, calibration binding, evidence producer and reader integration, and cross-slot ordering |
+
+The isolated integration exercised all 1,000 classifications across the five formal-format slots, including 200 keyword cases. The 818 mock LLM requests comprised 800 classifications, six cold probes, and 12 warm-ups. The existing scorer and comparison reader consumed the producer's artifacts. Synthetic output has origin `isolated_offline_verification` and `formal_recommendation=null`. Execution authorization and post-execution evidence verification are separate checks. Missing completion evidence or unconfirmed drain blocks warm-up. The reader compares the first warm-up start with the verified completion time of the preceding slot and rejects overlap.
+
+The approved desktop calibration fingerprint is `647e26c470d7d9153190d34043a4a30efc0255a1749571dbd5fd97def658bff9`. The approved thresholds are CPU median at most 22%, dedicated VRAM fluctuation at most 256 MiB, and valid coverage of at least 95% for applicable mandatory measurements. The CPU threshold reflects measured non-inference stability on this desktop. The distinct runtime stop and post-run model-selection thresholds remain as specified in the frozen protocol.
+
+Formal execution remains disabled. The diagnostic LLM CLI limit remains 199 cases. Before formal execution, verify current hardware, driver, power scheme, counter mappings, and calibration applicability. Confirm live Ollama inference child attribution, backend and GPU offload, and reliable completion or cancellation evidence for each timed-out request. Stop the attempt when request-specific drain cannot be confirmed within 30 seconds. Verify independent authorization and evidence verification arrangements, approve the execution commit, and obtain separate explicit execution authorization. Writer-exit reconciliation was exercised offline. End-to-end cross-process session resumption remains unverified.
