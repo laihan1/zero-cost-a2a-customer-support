@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
-from benchmarks.formal_intent_run import PROTOCOL_SHA256
+from benchmarks.formal_intent_run import MODELS, PROTOCOL_SHA256
+from benchmarks.formal_monitor import ProcessIdentity
 from benchmarks.score_intents import APPROVED_SHA256
 
 
@@ -58,6 +59,41 @@ class Calibration:
     def verify_context(self, context):
         if context.get("calibration_sha256") != self.sha256:
             raise CalibrationError("Execution context has a different calibration fingerprint.")
+
+    def verify_runtime(self, observation, *, model, server, child, verified_mapping=None):
+        """Compare acquired runtime evidence with the frozen host and monitored processes."""
+        try:
+            self.verify_host(observation["host"])
+            environment = json.loads(self.payload)["hardware_environment"]
+            size, digest = MODELS[model]
+            candidate = {"tag": model, "size_bytes": size, "digest": digest,
+                         "format": "GGUF", "quantization": "Q4_K_M"}
+            if (observation["ollama_cli"] != environment["ollama_cli"]
+                    or observation["ollama_version"] != environment["ollama_version"]["version"]
+                    or observation["candidate"] != candidate):
+                raise CalibrationError("Ollama version or model identity differs from the frozen baseline.")
+            if (not isinstance(server, ProcessIdentity) or not isinstance(child, ProcessIdentity)
+                    or ProcessIdentity(**observation["server"]) != server
+                    or ProcessIdentity(**observation["child"]) != child
+                    or child.parent_pid != server.pid or child.pid == server.pid
+                    or child.started_utc < server.started_utc):
+                raise CalibrationError("Ollama server or inference child identity could not be reconciled.")
+            mapping = verified_mapping if verified_mapping is not None else {
+                "instance": self.adapter_instance, "paths": dict(self.counter_paths),
+                "dxgi": [{"luid": self.adapter_luid}],
+            }
+            if (observation["adapter_luid"] != mapping["dxgi"][0]["luid"]
+                    or observation["adapter_instance"] != mapping["instance"]
+                    or observation["counter_paths"] != mapping["paths"]
+                    or observation["backend"] != "ROCm HIP"
+                    or observation["offloaded_layers"] != [37, 37]):
+                raise CalibrationError("GPU attribution, backend or offload evidence does not match.")
+        except (KeyError, TypeError) as exc:
+            raise CalibrationError("Required runtime evidence is missing or malformed.") from exc
+        except ValueError as exc:
+            if isinstance(exc, CalibrationError):
+                raise
+            raise CalibrationError("Runtime process evidence is malformed.") from exc
 
     def unloaded_baseline(self, monitor, end):
         return monitor.baseline(end, resident=False, cpu_idle_limit=THRESHOLDS["cpu_median_max_percent"],

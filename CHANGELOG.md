@@ -143,6 +143,11 @@ All notable changes to the Zero-Cost A2A Customer Support System will be documen
 - Closed stop and monitoring validation gaps. Required verified preceding-slot completion before warm-up and validated the first warm-up timestamp against that completion.
 - Accepted 831 offline tests passed, 870 collected, and 39 service-dependent exclusions. Formal execution remains disabled. Phase 5.5.2.3.4 Full Dataset Benchmark is pending live preflight and separate authorization. Cross-process session resumption remains unverified. See the [benchmark closeout](benchmarks/README.md#phase-55233-formal-comparison-protocol).
 
+### Phase 5.5.2.3.4.2 — Formal Benchmark Preflight
+
+- Connected the isolated session to the authenticated control channel, tightened authorization binding, and added formal runtime evidence checks. Preserved the formal lock and fail-closed timeout handling. Live verification and independent authority provisioning remain pending.
+- Accepted Phase 5.5.2.3.4.2d for the protected Windows runtime and cross-account simulated worker with independent CPU, RAM, and GPU sampling. A sampler interruption stopped dispatch and subsequent permits. The offline regression passed 873 tests of 912 collected, with 39 service-dependent exclusions. Formal execution remains locked. See the [deployment acceptance record](benchmarks/README.md#phase-552342d-final-runtime-acceptance).
+
 ## [0.4.0] — Supervisor Architecture
 
 ### Added

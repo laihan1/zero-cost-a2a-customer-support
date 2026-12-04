@@ -470,14 +470,14 @@ def _unique_fields(pairs):
 class SamplerProcess:
     """Own one sampler. The pipe reader and watchdog run independently."""
 
-    def __init__(self, argv, monitor, *, env=None, cleanup_timeout=1.0):
+    def __init__(self, argv, monitor, *, env=None, cwd=None, cleanup_timeout=1.0):
         if not _number(cleanup_timeout) or cleanup_timeout == 0:
             raise ValueError("Invalid sampler cleanup timeout.")
         self._monitor = monitor
         self._timeout = cleanup_timeout
         self._closing = Event()
         self._process = subprocess.Popen(
-            argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, close_fds=True,
         )
         self._reader = Thread(target=self._read, name="formal-sample-reader", daemon=True)
@@ -492,6 +492,10 @@ class SamplerProcess:
     @property
     def returncode(self):
         return self._process.poll()
+
+    @property
+    def pid(self):
+        return self._process.pid
 
     def _read(self):
         try:

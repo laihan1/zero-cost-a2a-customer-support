@@ -41,7 +41,9 @@ class Evidence:
         data = {
             "schema_version": 1, "status": "frozen",
             "benchmark_protocol": {"sha256": comparison.PROTOCOL_SHA256, "dataset_sha256": scorer.APPROVED_SHA256},
-            "approval": comparison.THRESHOLDS, "counter_mapping": self.mapping, "hardware_environment": self.host,
+            "approval": comparison.THRESHOLDS, "counter_mapping": self.mapping,
+            "hardware_environment": {**self.host, "ollama_cli": "ollama version is 0.40.19",
+                                     "ollama_version": {"version": "0.40.19"}},
         }
         calibration = self.write("calibration/v1.json", data)
         monkeypatch.setattr(comparison, "CALIBRATION_SHA256", calibration["sha256"])
@@ -216,7 +218,8 @@ class Evidence:
             "schema_version": 1, "session_id": self.index["session_id"], "slot_id": slot,
             "attempt_id": owner, "authorization_id": authorization, "calibration_thresholds": comparison.THRESHOLDS,
             "before": before, "after": after, "environment": {
-                "host": self.host, "python": "3.13.15", "dependencies": {"httpx": "fixture"}, "service_settings": {},
+                "host": self.host, "python": "3.13.15", "dependencies": {"httpx": "fixture"},
+                "service_settings": {"ollama_cli": "ollama version is 0.40.19", "adapter_luid": "example"},
             }, "monitoring": binding, "backend": "ROCm HIP" if model else None,
             "context_length": 2048 if model else None, "offloaded_layers": [37,37] if model else None,
             "size_vram": 2*2**30 if model else None, "runtime_faults": [], "drains": [], "producer_log": log,
@@ -260,6 +263,14 @@ def test_full_fixture_uses_actual_scorer_and_requires_independent_authority(evid
     assert len(report.selected_attempts) == 5
     assert [r.kind for r in verified].count("cold_probe") == 6
     assert [r.kind for r in verified].count("run_provenance") == 5
+    assert {r.slot_id for r in verified if r.kind == "run_provenance"} == {comparison.KEYWORD, *comparison.SLOTS}
+
+
+def test_independent_postflight_rejection_withholds_selection(evidence):
+    evidence.attempt()
+    report = evidence.validate(authority=lambda request: request.kind != "run_provenance")
+    assert report.status == "invalid"
+    assert not report.selected_attempts
 
 
 @pytest.mark.parametrize("payload", [b'{"k":1,"k":2}', b'{"k":NaN}', b'{"k":Infinity}', b'\xff', b'[]'])
@@ -387,6 +398,15 @@ def test_runtime_evidence_reconciliation(evidence, change):
         evidence.edit(event["provenance"], lambda d: d["calibration_thresholds"].update(cpu_median_max_percent=10))
     report = evidence.validate()
     assert report.status == ("incomplete" if change.endswith("_missing") else "invalid"), report
+    assert not report.selected_attempts
+
+
+@pytest.mark.parametrize("key,value", [("ollama_cli", "wrong version"), ("adapter_luid", "another GPU")])
+def test_formal_runtime_evidence_must_match_calibration(evidence, key, value):
+    event = evidence.attempt("round-1-4b")
+    evidence.edit(event["provenance"], lambda d: d["environment"]["service_settings"].update({key: value}))
+    report = evidence.validate()
+    assert report.items[0].status == "noncompliant", report
     assert not report.selected_attempts
 
 
@@ -777,3 +797,87 @@ def test_formal_pause_and_exact_recovery_boundary(evidence, dispatch_at, rejecte
 
 
 
+
+
+def test_formal_seal_requires_independent_ledger_and_rechecks_all_references(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+
+    from benchmarks.formal_attempt_store import ClaimError
+    from benchmarks.formal_authority import AuthorityLedger
+    from benchmarks.formal_launcher import seal_formal_evidence
+
+    bundle = Evidence(tmp_path / "raw", monkeypatch, "formal_execution")
+    bundle.attempt()
+    for rank in range(1, 7):
+        bundle.cold(rank, rank * 20, fail=rank == 1)
+    for rank, slot in enumerate(comparison.SLOTS, 1):
+        bundle.attempt(slot, f"attempt-{rank}", 120 + rank * 50)
+
+    requests = []
+    assert bundle.validate(lambda item: requests.append(item) or True).status == "compliant"
+    protected = tmp_path / "protected"
+    protected.mkdir()
+    ledger = AuthorityLedger(protected)
+    digest = hashlib.sha256((bundle.root / "index.json").read_bytes()).hexdigest()
+    with pytest.raises(ClaimError, match="session review is missing"):
+        seal_formal_evidence(ledger, bundle.root, "index.json", expected_index_sha256=digest)
+
+    observed = b'{"origin":"authority_independent_observation","source":"simulated"}'
+    (protected / "observation.json").write_bytes(observed)
+    issued = set()
+    for item in requests:
+        if item.authorization_id not in issued:
+            kind = ("execution_authorization" if item.kind == "session_authorization"
+                    else "attempt_execution_authorization")
+            grant = replace(item, kind=kind)
+            ledger.issue(grant, datetime.now(UTC) + timedelta(minutes=5))
+            assert ledger.consume(grant)
+            issued.add(item.authorization_id)
+        ledger.record_review(item, "observation.json", hashlib.sha256(observed).hexdigest())
+
+    result = seal_formal_evidence(ledger, bundle.root, "index.json", expected_index_sha256=digest)
+    assert result["validation"].status == "compliant"
+    seal = json.loads((protected / f"formal-index-{digest}.json").read_bytes())
+    assert (protected / seal["snapshot"] / "index.json").is_file()
+
+    path = bundle.root / bundle.index["calibration"]["path"]
+    path.write_bytes(b"!" + path.read_bytes()[1:])
+    with pytest.raises(comparison.EvidenceError, match="SHA-256"):
+        seal_formal_evidence(ledger, bundle.root, "index.json", expected_index_sha256=digest)
+
+
+def test_formal_index_mapping_binding_requires_independent_mapping_verification(evidence):
+    evidence.attempt()
+    for rank in range(1, 7):
+        evidence.cold(rank, rank * 20)
+    evidence.mapping["instance"] = "luid_example_phys_0"
+    evidence.attempt("round-1-4b", "mapped-attempt", base=170)
+    binding = {"supplement_sha256": "d" * 64, "proposal_sha256": "e" * 64}
+    evidence.index["mapping_binding"] = binding
+    assert evidence.validate().status == "incomplete"
+    received = []
+
+    def verify_mapping(actual, calibration):
+        assert actual == binding
+        return {**binding, "calibration_sha256": calibration.sha256,
+                "scope": "counter_mapping_only", "execution_authorized": False,
+                "current_luid": "example", "paths": evidence.mapping["paths"]}
+
+    def verify_authority(request):
+        received.append(request)
+        return True
+
+    result = comparison.validate_session(evidence.root, "index.json", authority=verify_authority,
+                                         mapping_verifier=verify_mapping)
+    assert result.selected_attempts
+    assert received and all(r.mapping_proposal_sha256 == binding["proposal_sha256"]
+                            and r.mapping_supplement_sha256 == binding["supplement_sha256"] for r in received)
+    reviews = [request for request in received if request.kind == "monitoring_continuity"]
+    assert reviews and all(len(request.artifacts) == 1 and request.artifacts[0][0].endswith("/monitoring.json")
+                           for request in reviews)
+    declined = comparison.validate_session(
+        evidence.root, "index.json", authority=lambda request: request.kind != "monitoring_continuity",
+        mapping_verifier=verify_mapping,
+    )
+    assert len(declined.selected_attempts) < len(result.selected_attempts)

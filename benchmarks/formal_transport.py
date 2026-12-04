@@ -386,7 +386,8 @@ def _reap(child, timeout):
 
 
 @contextmanager
-def launch_runner(argv, context, *, env, cwd=None, timeout=5.0, cleanup_timeout=1.0):
+def launch_runner(argv, context, *, env, cwd=None, timeout=5.0, cleanup_timeout=1.0,
+                  spawn=None, verify_peer=None):
     """Own one child and its authenticated socket, with caller-supplied environment.
 
     The caller owns domain checks. This helper never starts a benchmark on its own.
@@ -407,16 +408,23 @@ def launch_runner(argv, context, *, env, cwd=None, timeout=5.0, cleanup_timeout=
             child_env = {key: value for key, value in env.items() if key.upper() not in _BOOTSTRAP}
             child_env.update(zip(_BOOTSTRAP, (str(listener.getsockname()[1]), secret.hex())))
             # The socket and secret are dedicated to this one launched child.
-            child = subprocess.Popen(
-                argv, env=child_env, cwd=cwd, close_fds=True, stdin=subprocess.DEVNULL,
-            )
-            child_env.clear()
+            try:
+                if spawn is None:
+                    child = subprocess.Popen(
+                        argv, env=child_env, cwd=cwd, close_fds=True, stdin=subprocess.DEVNULL,
+                    )
+                else:
+                    child = spawn(argv, env=child_env, cwd=cwd)
+            finally:
+                child_env.clear()
             _wait(listener, deadline)
             conn, address = listener.accept()
         with conn:
             _require(address[0] == "127.0.0.1")
             conn.setblocking(False)
             _authenticate(conn, secret, identity, deadline, parent=True)
+            if verify_peer is not None:
+                verify_peer(child, conn)
             del secret
             with CoordinatorChannel(conn, context, identity) as channel:
                 yield channel, child
@@ -426,7 +434,11 @@ def launch_runner(argv, context, *, env, cwd=None, timeout=5.0, cleanup_timeout=
     finally:
         if child is not None:
             try:
-                _reap(child, cleanup_timeout)
+                try:
+                    _reap(child, cleanup_timeout)
+                finally:
+                    if spawn is not None:
+                        child.close()
             except (OSError, subprocess.TimeoutExpired) as exc:
                 if primary is None:
                     raise

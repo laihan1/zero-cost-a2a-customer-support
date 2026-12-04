@@ -15,8 +15,9 @@ from statistics import median
 
 from benchmarks import score_intents as scorer
 from benchmarks.formal_attempt_store import json_bytes, publish
-from benchmarks.formal_calibration import CALIBRATION_SHA256, THRESHOLDS as CALIBRATION_THRESHOLDS, parse_calibration
+from benchmarks.formal_calibration import CALIBRATION_SHA256, THRESHOLDS as CALIBRATION_THRESHOLDS, CalibrationError, parse_calibration
 from benchmarks.formal_intent_run import CONTEXT_FIELDS, DRAIN_REQUIRED, FIXED_SETTINGS, MODELS, PROTOCOL_SHA256, SLOTS
+from benchmarks.formal_monitor import ProcessIdentity
 from benchmarks.validate_dataset import CASE_COUNT
 
 
@@ -76,6 +77,9 @@ class TrustRequest:
     item_id: str
     index_sha256: str
     artifacts: tuple[tuple[str, str], ...]
+    slot_id: str | None = None
+    mapping_supplement_sha256: str | None = None
+    mapping_proposal_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,16 @@ class SessionValidation:
 def _require(condition, message):
     if not condition:
         raise EvidenceError(message)
+
+
+def _index_document(data):
+    value = _strict_json(data, "session index")
+    fields = (*_INDEX_FIELDS, "mapping_binding") if isinstance(value, dict) and "mapping_binding" in value else _INDEX_FIELDS
+    index = _fields(value, fields, "session index")
+    if "mapping_binding" in index:
+        binding = _fields(index["mapping_binding"], ("supplement_sha256", "proposal_sha256"), "mapping binding")
+        _require(all(_hex(digest, 64) for digest in binding.values()), "Invalid mapping binding fingerprint.")
+    return index
 
 
 def _fields(value, names, label):
@@ -203,28 +217,32 @@ class _Reader:
 
 
 class _Session:
-    def __init__(self, reader, index, index_sha256, authority, diagnostics=False):
+    def __init__(self, reader, index, index_sha256, authority, diagnostics=False, mapping_verifier=None):
         self.reader = reader
         self.index = index
         self.index_sha256 = index_sha256
         self.authority = authority
+        self.mapping_verifier = mapping_verifier
         self.offline = index["origin"] == "isolated_offline_verification"
         self.diagnostics = diagnostics
         self.cases = scorer.load_approved_cases()
         self.messages = {case["message"] for case in self.cases}
         self.mapping = None
         self.calibrated_host = None
+        self.calibration_snapshot = None
         self.issues = []
         self.items = []
         self.selected = {}
         self.artifact_owners = {}
 
-    def trust(self, kind, item_id, authorization_id, references):
+    def trust(self, kind, item_id, authorization_id, references, *, slot_id=None):
         if self.offline:
             return
+        binding = self.index.get("mapping_binding", {})
         request = TrustRequest(
             kind, self.index["session_id"], self.index["execution_commit"], authorization_id, item_id,
-            self.index_sha256, tuple(sorted((ref["path"], ref["sha256"]) for ref in references)),
+            self.index_sha256, tuple(sorted((ref["path"], ref["sha256"]) for ref in references)), slot_id,
+            binding.get("supplement_sha256"), binding.get("proposal_sha256"),
         )
         if self.authority is None:
             raise MissingEvidence(f"Independent {kind} verification is unavailable.")
@@ -248,9 +266,24 @@ class _Session:
         data = self.reader.artifact(ref, "calibration")
         _require(ref["sha256"] == CALIBRATION_SHA256, "Calibration fingerprint is not approved.")
         calibration = parse_calibration(data, expected_sha256=CALIBRATION_SHA256)
+        self.calibration_snapshot = calibration
         self.mapping = {"instance": calibration.adapter_instance, "paths": dict(calibration.counter_paths),
                         "dxgi": [{"luid": calibration.adapter_luid}]}
         self.calibrated_host = calibration.host
+        if "mapping_binding" in self.index:
+            if self.offline or self.mapping_verifier is None:
+                raise MissingEvidence("Independent supplemental mapping verification is unavailable.")
+            try:
+                approved = self.mapping_verifier(self.index["mapping_binding"], calibration)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise NoncompliantEvidence("Independent supplemental mapping verification failed.") from exc
+            _require(isinstance(approved, dict) and approved.get("scope") == "counter_mapping_only"
+                     and approved.get("execution_authorized") is False
+                     and approved.get("calibration_sha256") == calibration.sha256
+                     and all(approved.get(key) == digest for key, digest in self.index["mapping_binding"].items()),
+                     "Supplemental mapping review does not match the session.")
+            luid = approved["current_luid"]
+            self.mapping = {"instance": f"luid_{luid}_phys_0", "paths": approved["paths"], "dxgi": [{"luid": luid}]}
 
     def schedule(self):
         events = self.index["events"]
@@ -416,7 +449,7 @@ class _Session:
                     and manifest["dispatch_count"] is not None
                     and manifest["dispatch_count"] == manifest["observed_outcome_count"]):
                 self.trust("attempt_completion", owner, event["authorization_id"],
-                           [event["manifest"], artifacts["runner_evidence"]])
+                           [event["manifest"], artifacts["runner_evidence"]], slot_id=event["slot_id"])
                 self.partial_end = _time(receipt["ended_at_utc"])
             raise NoncompliantEvidence(f"{manifest['status']}_attempt")
         required = {"raw", "score", "runner_evidence"} | ({"monitoring"} if model else set())
@@ -865,6 +898,26 @@ def _attempt(session, event):
                  "Unloaded or resident baseline overlaps warm-up.")
         _, _, resources = _monitoring(session, documents["monitoring"], provenance, manifest,
                                       _time(warmups[0]["ended_at_utc"]))
+        if "mapping_binding" in session.index:
+            session.trust("monitoring_continuity", owner, event["authorization_id"],
+                          [manifest["artifacts"]["monitoring"]], slot_id=event["slot_id"])
+        if not session.offline:
+            settings = environment["service_settings"]
+            if "ollama_cli" not in settings:
+                raise MissingEvidence("Ollama CLI identity evidence is missing.")
+            try:
+                for snapshot in (provenance["before"], provenance["after"]):
+                    session.calibration_snapshot.verify_runtime({
+                        "host": environment["host"], "ollama_cli": settings["ollama_cli"],
+                        "ollama_version": snapshot["ollama_version"], "candidate": snapshot["candidate"],
+                        "server": snapshot["server"], "child": child,
+                        "adapter_luid": settings.get("adapter_luid"),
+                        "adapter_instance": monitoring["adapter_instance"], "counter_paths": monitoring["counter_paths"],
+                        "backend": provenance["backend"], "offloaded_layers": provenance["offloaded_layers"],
+                    }, model=model, server=ProcessIdentity(**server), child=ProcessIdentity(**child),
+                       verified_mapping=session.mapping)
+            except CalibrationError as exc:
+                raise NoncompliantEvidence(str(exc)) from exc
         timed_out = [row["case_id"] for row in raw["cases"] if row["error_category"] in DRAIN_REQUIRED]
         drained = []
         requests = set()
@@ -883,7 +936,7 @@ def _attempt(session, event):
                  and all(provenance[k] is None for k in ("monitoring", "backend", "context_length",
                                                         "offloaded_layers", "size_vram")),
                  "Keyword slot carries LLM-only evidence.")
-    session.trust("run_provenance", owner, event["authorization_id"], references)
+    session.trust("run_provenance", owner, event["authorization_id"], references, slot_id=event["slot_id"])
     return first_warmup if model else started, ended, (raw, score, warmups, resources, provenance)
 
 
@@ -912,7 +965,8 @@ def _evaluate(session, events, captured=None):
                     session, event["evidence"], probe_id=slot, attempt_id=None,
                     model=COLD_MODELS[rank - 1], kind="cold", rank=rank,
                 )
-                session.trust("cold_probe", slot, session.index["authorization_id"], [event["evidence"], probe_log])
+                session.trust("cold_probe", slot, session.index["authorization_id"], [event["evidence"], probe_log],
+                              slot_id=slot)
             else:
                 replacement = event["replacement"]
                 if replacement is not None:
@@ -928,7 +982,7 @@ def _evaluate(session, events, captured=None):
                     _require(_time(original_final["reconciled_at_utc"]) <= _time(current_final["created_at_utc"]),
                              "Replacement was claimed before the original was reconciled.")
                     session.trust("replacement_authorization", owner, event["authorization_id"],
-                                  [original_ref, event["manifest"]])
+                                  [original_ref, event["manifest"]], slot_id=slot)
                 start, end, evidence = _attempt(session, event)
                 completion = "confirmed"
             if slot in SLOTS:
@@ -974,7 +1028,7 @@ def _evaluate(session, events, captured=None):
     return SessionValidation(status, tuple(session.items), selected, tuple(session.issues))
 
 
-def validate_session(root, index_path, *, authority=None):
+def validate_session(root, index_path, *, authority=None, mapping_verifier=None):
     """Validate one evidence tree without writing files or invoking any producer.
 
     index_path is relative to root. An independent authority must corroborate
@@ -983,25 +1037,26 @@ def validate_session(root, index_path, *, authority=None):
     means corroboration is unavailable, False means it was rejected. An
     offline origin is never promotable, regardless of the authority result.
     """
-    return _validate_session(root, index_path, authority)
+    return _validate_session(root, index_path, authority, mapping_verifier=mapping_verifier)
 
 
-def _validate_session(root, index_path, authority, captured=None, provenance=None):
+def _validate_session(root, index_path, authority, captured=None, provenance=None, *, mapping_verifier=None):
     try:
         reader = _Reader(root)
         raw = reader.read(index_path)
-        index = _fields(_strict_json(raw, "session index"), _INDEX_FIELDS, "session index")
+        index = _index_document(raw)
         _version(index["schema_version"], "session index")
         _require(index["origin"] in ("formal_execution", "isolated_offline_verification")
                  and _id(index["session_id"]) and _id(index["authorization_id"])
                  and _hex(index["execution_commit"], 40) and index["protocol_sha256"] == PROTOCOL_SHA256
                  and index["dataset_sha256"] == scorer.APPROVED_SHA256, "Session identity or provenance mismatch.")
         _require(_sha(_PROTOCOL.read_bytes()) == PROTOCOL_SHA256, "Local frozen protocol fingerprint mismatch.")
-        session = _Session(reader, index, _sha(raw), authority, diagnostics=captured is not None)
+        session = _Session(reader, index, _sha(raw), authority, diagnostics=captured is not None,
+                           mapping_verifier=mapping_verifier)
         session.calibration()
         events = session.schedule()
         if provenance is not None:
-            provenance.update({name: index[name] for name in _INDEX_FIELDS if name != "events"})
+            provenance.update({name: value for name, value in index.items() if name != "events"})
             provenance["session_index"] = {"path": index_path, "sha256": session.index_sha256,
                                            "size_bytes": len(raw)}
         try:
@@ -1278,11 +1333,12 @@ def _views(captured):
     return views
 
 
-def compare_session(root, index_path, *, authority=None):
+def compare_session(root, index_path, *, authority=None, mapping_verifier=None):
     """Compare independently validated artifacts. This function performs no I/O writes."""
     captured = {}
     provenance = {}
-    validation = _validate_session(root, index_path, authority, captured, provenance)
+    validation = _validate_session(root, index_path, authority, captured, provenance,
+                                   mapping_verifier=mapping_verifier)
     if validation.status == "invalid":
         return {"status": validation.status, "formal_recommendation": None, "validation": validation,
                 "provenance": provenance, "reason": "evidence_not_eligible_for_formal_comparison"}

@@ -220,12 +220,13 @@ class OfflineCoordinator:
 
         if self.stop_reason:
             return self._reply(request, "stop", reason=self.stop_reason)
-        if expired:
-            return self._reject(request, "identity_drift")
         if self.drain_required:
             self._latch(self.monitor.state().stop_reason, "server_drain_unconfirmed",
+                        "identity_drift" if expired else None,
                         sequence=self.drain_required["sequence"])
             return self._reply(request, "stop", reason=self.stop_reason)
+        if expired:
+            return self._reject(request, "identity_drift")
         if self.in_flight:
             return self._reject(request)
 

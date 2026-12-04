@@ -18,7 +18,7 @@ The Supervisor routes requests using either deterministic keywords or the local 
 
 ## Current Development Status
 
-Phase 5.5.2.3.3 Model Comparison Protocol has offline technical acceptance for Checkpoints A–E. The accepted baseline is 831 tests passed, 870 collected, and 39 service-dependent exclusions. Formal execution remains disabled, and Phase 5.5.2.3.4 Full Dataset Benchmark remains pending.
+Phase 5.5.2.3.4.2d has isolated deployment acceptance for the Windows cross-account simulated worker and independent monitoring with real CPU, RAM, and GPU counters. The offline regression passed 873 tests of 912 collected, with 39 service-dependent exclusions. Formal execution remains disabled and the Full Dataset Benchmark is pending. See the [deployment acceptance record](benchmarks/README.md#phase-552342d-final-runtime-acceptance).
 
 Phases 1–4 are complete. Phase 4 was published via Git tag `v0.4.0` at commit `cf17927`.
 

@@ -286,20 +286,29 @@ def test_monitoring_pause(setup, monkeypatch, stage, resume):
     assert result(directory)[1] == ("full_dataset_eligible" if resume else "diagnostic_only")
 
 
-@pytest.mark.parametrize("verified", [False, None, True])
+@pytest.mark.parametrize("verified", [False, None, True, "late", "wrong_request"])
 def test_timeout_requires_verified_drain(setup, monkeypatch, verified):
     _, _, directory, classify, peer = setup
     classify.side_effect = [runner.LLMTimeoutError(), *["order"] * 199]
+    clock = [0.0]
+    monkeypatch.setattr(formal, "monotonic", lambda: clock[0])
     def drain(request, reply):
         if request["kind"] == "drain":
+            if verified == "late":
+                clock[0] += 30
+                return {**reply, "completion_verified": True}
+            if verified == "wrong_request":
+                return {**reply, "completion_verified": True, "permit_id": "unrelated"}
             return {**reply, "completion_verified": verified}
         return reply
     peer.change = drain
     assert runner.main(activate(setup, monkeypatch)) == int(verified is not True)
-    assert classify.await_count == (200 if verified else 1)
+    assert classify.await_count == (200 if verified is True else 1)
+    if verified is not True:
+        assert [r["sequence"] for r in peer.requests if r["kind"] == "permit"] == [1]
     raw, eligibility = result(directory)
     assert raw["cases"][0]["error_category"] == "llm_timeout"
-    assert eligibility == ("full_dataset_eligible" if verified else "diagnostic_only")
+    assert eligibility == ("full_dataset_eligible" if verified is True else "diagnostic_only")
 
 
 @pytest.mark.parametrize("stop_at", [3, 200])

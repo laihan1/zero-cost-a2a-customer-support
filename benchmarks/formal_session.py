@@ -8,7 +8,7 @@ from pathlib import Path
 from benchmarks import compare_intent_runs as comparison
 from benchmarks import formal_intent_run as formal
 from benchmarks import run_intent_benchmark as runner
-from benchmarks.formal_attempt_store import AttemptStore, ClaimError, attempt_dir, json_bytes, publish, raw_path, sha256, utc_now
+from benchmarks.formal_attempt_store import AttemptStore, ClaimError, OfflineGrant, attempt_dir, json_bytes, publish, raw_path, sha256, utc_now
 from benchmarks.formal_calibration import load_calibration
 from benchmarks.formal_coordinator import OfflineCoordinator, OfflinePreflight, _load, _reference, reconcile_attempt
 from benchmarks.score_intents import APPROVED_SHA256
@@ -49,12 +49,12 @@ class OfflineSession:
         self.blocked = False
         self.last_end = None
 
-    def _verify(self, kind, item, authorization, scope):
+    def _verify(self, kind, item, authorization, scope, *, slot_id=None):
         index = self.index
         digest = sha256(json_bytes({**index, "scope": scope}))
         request = comparison.TrustRequest(
             kind, index["session_id"], index["execution_commit"], authorization, item, digest,
-            ((self.calibration_path, self.calibration.sha256),),
+            ((self.calibration_path, self.calibration.sha256),), slot_id,
         )
         if self.authorize is None:
             raise comparison.MissingEvidence("Independent execution authorization is unavailable.")
@@ -66,6 +66,7 @@ class OfflineSession:
             raise comparison.MissingEvidence("Independent execution authorization is unavailable.")
         if accepted is not True:
             raise comparison.EvidenceError("Independent execution authorization was rejected.")
+        return request
 
     def _publish(self, path, payload):
         if path.resolve() != path:
@@ -126,6 +127,8 @@ class OfflineSession:
               anchor_utc=None, child=None):
         context, before = json.loads(json_bytes([context, before]))
         slot, attempt = context["slot_id"], context["attempt_id"]
+        if not isinstance(grant, OfflineGrant) or grant.context_sha256 != sha256(json_bytes(context)):
+            raise ClaimError("Missing context-bound offline authorization.")
         self._check_order(slot, grant.replaces)
         self.calibration.verify_context(context)
         if (grant.replaces is not None and (
@@ -143,8 +146,11 @@ class OfflineSession:
         before_at = comparison._boot_state(before, self.index, model, "preflight")
         if before_at > datetime.now(UTC):
             raise ClaimError("Preflight snapshot is in the future.")
-        self._verify("replacement_execution_authorization" if grant.replaces else "attempt_execution_authorization",
-                     attempt, grant.authorization_id, {"context": context, "grant": asdict(grant), "before": before})
+        authorization = self._verify("replacement_execution_authorization" if grant.replaces else "attempt_execution_authorization",
+                     attempt, grant.authorization_id, {"context": context, "grant": asdict(grant), "before": before},
+                     slot_id=slot)
+        if datetime.now(UTC) >= formal.expires_at(context):
+            raise ClaimError("Attempt authorization expired during verification.")
         evidence = {
             "candidate": context["candidate"], "config": context["effective_config"],
             "execution_commit": context["execution_commit"], "git_status": "",
@@ -180,6 +186,7 @@ class OfflineSession:
         directory = attempt_dir(self.store.results, context)
         self.active = {
             "context": context, "grant": grant, "before": before, "evidence": evidence, "binding": binding,
+            "authorization": authorization,
             "coordinator": coordinator, "claim": claim, "directory": directory, "warmups": [],
             "warmup_end": None,
         }
@@ -241,6 +248,19 @@ class OfflineSession:
             raise ClaimError("No keyword slot is authorized.")
         self._check_preflight(active)
         return runner.run_offline_keyword(self.store, active["claim"], active["context"])
+
+    def serve_runner(self, channel):
+        """Drive one authenticated offline peer. The caller owns the child and channel."""
+        peer = self.coordinator()
+        try:
+            while True:
+                response = peer.serve_once(channel)
+                if response["status"] == "stop" or response["kind"] == "finish":
+                    return response
+        finally:
+            if not peer.finished:
+                # Require reconciliation before any subsequent slot can start.
+                self.blocked = True
 
     def recover_active(self, *, confirm_owner_stopped, producer_log):
         """Reconcile a reserved attempt after independently confirmed writer exit."""

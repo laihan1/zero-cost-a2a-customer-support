@@ -13,8 +13,11 @@ import pytest
 
 from benchmarks import compare_intent_runs as comparison
 from benchmarks import formal_monitor as monitoring
+from benchmarks import formal_session
 from benchmarks import formal_transport as transport
 from benchmarks.formal_attempt_store import ClaimError, OfflineGrant, json_bytes, sha256, utc_now
+from benchmarks.formal_authority import AuthorityLedger
+from benchmarks.formal_launcher import OfflineAuthorityLauncher
 from benchmarks.formal_calibration import CalibrationError, load_calibration
 from benchmarks.formal_session import OfflineSession
 from benchmarks.score_intents import APPROVED_SHA256
@@ -115,7 +118,7 @@ def run_keyword(session, calibrated):
     return manifest["attempted_case_count"]
 
 
-def run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes, *, fault=None):
+def run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes, *, fault=None, launcher=None):
     ctx = context_for(slot, calibrated)
     anchor = session.last_end - timedelta(seconds=20)
     clock = [0.0]
@@ -172,21 +175,20 @@ def run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes, *, fault=N
                                monkeypatch=monkeypatch))
     for i in range(10, 24):
         sample(i)
-    peer = session.coordinator()
     sleep(max(0, (anchor + timedelta(seconds=23) - datetime.now(UTC)).total_seconds()))
     context_path, count_path = tmp_path / f"{slot}.json", tmp_path / f"{slot}.txt"
     context_path.write_bytes(json_bytes(ctx))
     env = {name: os.environ[name] for name in ("SystemRoot", "WINDIR") if name in os.environ}
     env.update(LLM_ENABLED="false", LLM_MODEL="environment-marker")
     argv = [sys.executable, "-B", "-c", CHILD_CODE, str(context_path), str(session.store.results), str(count_path), ""]
-    with transport.launch_runner(argv, ctx, env=env, cwd=ROOT) as (channel, child):
-        while True:
-            response = peer.serve_once(channel)
-            if response["kind"] == "finish":
-                assert response["status"] == "complete"
-                break
-            assert response["status"] != "stop", response
-        exit_code = child.wait(timeout=10)
+    if launcher:
+        count_path = session.active["directory"] / "fixture-calls.log"
+        response, exit_code = launcher.run_fixture()
+    else:
+        with transport.launch_runner(argv, ctx, env=env, cwd=ROOT) as (channel, child):
+            response = session.serve_runner(channel)
+            exit_code = child.wait(timeout=10)
+    assert response["kind"] == "finish" and response["status"] == "complete", response
     for i in range(24, 83):
         sample(i)
     final = session.finish(snapshot(ctx), exit_code=exit_code, producer_log=count_path.read_bytes(),
@@ -200,21 +202,48 @@ def test_complete_isolated_session(tmp_path, calibrated, monkeypatch):
     def authorize(request):
         grants.append(request)
         return True
-    session = create_session(tmp_path, calibrated, authorize)
+    launcher = None
+    if os.name == "nt":
+        protected = tmp_path / "protected"
+        protected.mkdir()
+        ledger = AuthorityLedger(protected)
+        consume = ledger.consume
+
+        def fixture_authority(request):
+            authorize(request)
+            ledger.issue(request, datetime.now(UTC) + timedelta(minutes=2))
+            return consume(request)
+
+        # This test is the independent issuer of grants for synthetic requests.
+        monkeypatch.setattr(ledger, "consume", fixture_authority)
+        session = create_session(tmp_path, calibrated, ledger.consume)
+        launcher = OfflineAuthorityLauncher(ledger, session)
+    else:
+        session = create_session(tmp_path, calibrated, authorize)
     classifications = run_keyword(session, calibrated)
     for slot in comparison.COLD_IDS:
         now = utc_now()
         session.cold(slot, observe(probes, now, now, unloaded=True, monkeypatch=monkeypatch))
     requests = 0
     for slot in comparison.SLOTS:
-        count, sent = run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes)
+        count, sent = run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes, launcher=launcher)
         classifications += count
         requests += sent
     assert classifications == 1000
     assert len(probes) == 18 and requests + len(probes) == 818
     assert [request.kind for request in grants] == ["execution_authorization"] + ["attempt_execution_authorization"]*5
     path = session.publish_index()
-    report = comparison.compare_session(session.store.results, path.name)
+    report = launcher.seal_index(path) if launcher else comparison.compare_session(session.store.results, path.name)
+    if launcher:
+        assert len(list(protected.glob("offline-*-process.json"))) == 4
+        assert len(list(protected.glob("offline-*-exit.json"))) == 4
+        assert len(list(protected.glob("offline-index-*.json"))) == 1
+        altered = json.loads(path.read_bytes())
+        altered["origin"] = "formal_execution"
+        path.write_bytes(json_bytes(altered))
+        with pytest.raises(ClaimError, match="does not match"):
+            launcher.seal_index(path)
+        path.write_bytes(json_bytes(session.index))
     assert report["formal_recommendation"] is None
     assert report["status"] == "isolated_offline", report
     assert report["diagnostic_decision"] is not None, report
@@ -231,6 +260,41 @@ def test_execution_authorization_is_required_before_publication(tmp_path, calibr
     with pytest.raises(error):
         create_session(tmp_path, calibrated, lambda _: verdict)
     assert not (tmp_path / "results").exists()
+
+
+def test_attempt_authorization_binds_context_before_verification(tmp_path, calibrated):
+    requests = []
+    def authorize(request):
+        requests.append(request)
+        return True
+    session = create_session(tmp_path, calibrated, authorize)
+    ctx = context_for("keyword", calibrated)
+    grant = grant_for(ctx)
+    ctx["channel_id"] = "changed-channel"
+    with pytest.raises(ClaimError, match="context-bound"):
+        session.begin(ctx, grant, snapshot(ctx))
+    assert [request.kind for request in requests] == ["execution_authorization"]
+
+
+def test_attempt_authorization_expiring_during_verification_is_rejected(tmp_path, calibrated, monkeypatch):
+    ctx = context_for("keyword", calibrated)
+    before = snapshot(ctx)
+    expiry = datetime.fromisoformat(ctx["expires_at_utc"])
+
+    class ExpiredClock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return expiry.astimezone(tz)
+
+    def authorize(request):
+        if request.kind == "attempt_execution_authorization":
+            monkeypatch.setattr(formal_session, "datetime", ExpiredClock)
+        return True
+
+    session = create_session(tmp_path, calibrated, authorize)
+    with pytest.raises(ClaimError, match="expired during verification"):
+        session.begin(ctx, grant_for(ctx), before)
+    assert session.active is None
 
 
 @pytest.mark.parametrize("fault", ["missing", "overlap"])
