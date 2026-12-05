@@ -193,3 +193,28 @@ def test_formal_producer_requires_exact_consumed_session_grant(tmp_path):
     index = producer.publish_index([])
     assert json.loads(index.read_bytes()) == draft
     assert comparison.validate_session(results, index.name).status == "incomplete"
+
+
+def test_formal_session_and_cold_admission_are_durable_single_use(tmp_path):
+    from benchmarks.compare_intent_runs import COLD_IDS
+
+    ledger = AuthorityLedger(tmp_path)
+    request = replace(grant(), kind="execution_authorization", item_id="session", slot_id=None)
+    alternate = replace(request, authorization_id="alternate")
+    another = replace(request, authorization_id="another", session_id="another", item_id="another")
+    for binding in (request, alternate, another):
+        ledger.issue(binding, expiry())
+    assert not ledger.admit_cold_probe(request, COLD_IDS[0])
+    assert ledger.consume_formal_session(request)
+    assert not ledger.consume_formal_session(alternate)
+    assert not ledger.consume_formal_session(another)
+    assert not ledger.admit_cold_probe(alternate, COLD_IDS[0])
+    assert not ledger.admit_cold_probe(request, "round-1-4b")
+    assert ledger.admit_cold_probe(request, COLD_IDS[0])
+    reopened = AuthorityLedger(tmp_path)
+    assert not reopened.admit_cold_probe(request, COLD_IDS[0])
+    assert reopened.admit_cold_probe(request, COLD_IDS[1])
+    isolated = replace(request, authorization_id="isolated", session_id="synthetic", item_id="synthetic")
+    reopened.mark_isolated("synthetic")
+    reopened.issue(isolated, expiry())
+    assert not reopened.consume_formal_session(isolated)

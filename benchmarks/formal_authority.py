@@ -62,6 +62,18 @@ CREATE TABLE IF NOT EXISTS admitted_samplers (
     grant_id TEXT PRIMARY KEY COLLATE NOCASE REFERENCES grants(id),
     admitted TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS formal_sessions (
+    session_id TEXT PRIMARY KEY COLLATE NOCASE,
+    grant_id TEXT UNIQUE NOT NULL REFERENCES grants(id)
+);
+CREATE TABLE IF NOT EXISTS isolated_sessions (
+    session_id TEXT PRIMARY KEY COLLATE NOCASE
+);
+CREATE TABLE IF NOT EXISTS admitted_cold_probes (
+    session_id TEXT COLLATE NOCASE NOT NULL,
+    slot_id TEXT COLLATE NOCASE NOT NULL,
+    PRIMARY KEY (session_id, slot_id)
+);
 CREATE TABLE IF NOT EXISTS reviews (
     binding BLOB PRIMARY KEY,
     grant_id TEXT NOT NULL REFERENCES grants(id),
@@ -118,6 +130,33 @@ class AuthorityLedger:
             raise
         return db
 
+    def mark_isolated(self, session_id):
+        with closing(self._connect()) as db, db:
+            db.execute("INSERT OR IGNORE INTO isolated_sessions VALUES (?)", (session_id,))
+
+    def is_isolated(self, session_id):
+        with closing(self._connect()) as db:
+            return db.execute("SELECT 1 FROM isolated_sessions WHERE session_id=?", (session_id,)).fetchone() is not None
+
+    def admit_cold_probe(self, session, slot_id):
+        """Debit one frozen cold slot against the exact consumed session grant."""
+        from benchmarks.compare_intent_runs import COLD_IDS
+
+        if session.kind != "execution_authorization" or slot_id not in COLD_IDS:
+            return False
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT binding,expires,consumed FROM grants JOIN formal_sessions ON grants.id=formal_sessions.grant_id "
+                "WHERE grants.id=? AND formal_sessions.session_id=?",
+                (session.authorization_id, session.session_id),
+            ).fetchone()
+            if (row is None or row[0] != _binding(session) or row[2] is None
+                    or datetime.fromisoformat(row[1]) <= datetime.now(UTC)):
+                return False
+            return db.execute("INSERT OR IGNORE INTO admitted_cold_probes VALUES (?,?)",
+                              (session.session_id, slot_id)).rowcount == 1
+
     def issue(self, request, expires):
         binding = _binding(request)
         if (request.kind not in _GRANTS or not isinstance(expires, datetime)
@@ -129,6 +168,31 @@ class AuthorityLedger:
                            (request.authorization_id, binding, expires.isoformat()))
         except sqlite3.IntegrityError as exc:
             raise ClaimError("Authorization ID already issued.") from exc
+
+    def native_session_registered(self, session_id, authorization_id):
+        with closing(self._connect()) as db:
+            return db.execute("SELECT 1 FROM formal_sessions WHERE session_id=? AND grant_id=?",
+                              (session_id, authorization_id)).fetchone() is not None
+
+    def formal_grant_covers(self, session, until):
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT binding,expires,consumed FROM grants JOIN formal_sessions ON grants.id=formal_sessions.grant_id "
+                "WHERE grants.id=? AND formal_sessions.session_id=?",
+                (session.authorization_id, session.session_id),
+            ).fetchone()
+        return (row is not None and row[0] == _binding(session) and row[2] is not None
+                and datetime.fromisoformat(row[1]) >= until and datetime.now(UTC) < datetime.fromisoformat(row[1]))
+
+    def consume_formal_attempt(self, request, until):
+        if request.kind not in {"attempt_execution_authorization", "replacement_execution_authorization"}:
+            return False
+        return self._consume(request, valid_through=until)
+
+    def consume_formal_session(self, request):
+        if request.kind != "execution_authorization":
+            return False
+        return self._consume(request, formal_session=True)
 
     def consume(self, request):
         if request.kind == "isolated_conditional_termination_authorization":
@@ -154,7 +218,7 @@ class AuthorityLedger:
             return False
         return self._consume(request, event_sha256=reference["sha256"], original=original)
 
-    def _consume(self, request, *, event_sha256=None, original=None):
+    def _consume(self, request, *, event_sha256=None, original=None, formal_session=False, valid_through=None):
         binding = _binding(request)
         if request.kind not in _GRANTS:
             return False
@@ -170,11 +234,22 @@ class AuthorityLedger:
                                  (request.authorization_id,)).fetchone()
                 if row is None or row[0] != binding or row[2] is not None or datetime.fromisoformat(row[1]) <= now:
                     return False
+                if valid_through is not None and datetime.fromisoformat(row[1]) < valid_through:
+                    return False
                 if original is not None:
                     source = db.execute("SELECT binding,consumed FROM grants WHERE id=?",
                                         (original.authorization_id,)).fetchone()
                     if source is None or source[0] != _binding(original) or source[1] is None:
                         return False
+                if formal_session:
+                    if db.execute(
+                        "SELECT 1 FROM isolated_sessions WHERE session_id=? UNION ALL "
+                        "SELECT 1 FROM formal_sessions",
+                        (request.session_id,),
+                    ).fetchone():
+                        return False
+                    db.execute("INSERT INTO formal_sessions VALUES (?,?)",
+                               (request.session_id, request.authorization_id))
                 db.execute("UPDATE grants SET consumed=? WHERE id=?", (now.isoformat(), request.authorization_id))
                 if event_sha256 is not None:
                     db.execute("INSERT INTO conditional_termination_consumptions VALUES (?,?)",
@@ -326,6 +401,8 @@ class AuthorityLedger:
     def record_review(self, request, observation_name, observation_sha256):
         """Authority operator records an independently verified observation digest."""
         binding = _binding(request)
+        if self.is_isolated(request.session_id):
+            raise ClaimError("Isolated sessions cannot receive formal evidence reviews.")
         if request.kind not in _REVIEW_GRANT or not matches(r"[0-9a-f]{64}", observation_sha256):
             raise ClaimError("Invalid independent review.")
         with closing(self._connect()) as db, db:
@@ -352,6 +429,8 @@ class AuthorityLedger:
         """Comparison callback. Only the exact independently recorded binding passes."""
         binding = _binding(request)
         try:
+            if self.is_isolated(request.session_id):
+                return False
             with closing(self._connect()) as db:
                 row = db.execute("SELECT observation_name,observation_sha256 FROM reviews WHERE binding=?",
                                  (binding,)).fetchone()

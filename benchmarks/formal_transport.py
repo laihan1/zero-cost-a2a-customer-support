@@ -353,7 +353,7 @@ class CoordinatorChannel(_Channel):
             raise
 
 
-def connect_runner(context, *, timeout=5.0):
+def connect_runner(context, *, timeout=5.0, verify_peer=None):
     """Consume the bootstrap environment once and authenticate the live parent."""
     port_text, secret_text = (os.environ.pop(key, "") for key in _BOOTSTRAP)
     _require(port_text.isascii() and port_text.isdecimal() and len(port_text) <= 5)
@@ -367,6 +367,8 @@ def connect_runner(context, *, timeout=5.0):
         sock.connect(("127.0.0.1", port))
         sock.setblocking(False)
         _authenticate(sock, bytes.fromhex(secret_text), identity, deadline, parent=False)
+        if verify_peer is not None:
+            verify_peer(sock)
         return RunnerChannel(sock, context, identity)
     except BaseException:
         sock.close()

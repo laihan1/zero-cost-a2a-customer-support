@@ -522,7 +522,7 @@ def observe_ollama_listener(server):
     return listener
 
 
-def _ollama_model_metadata(listener_handle, listener, resource):
+def _ollama_model_metadata(listener_handle, listener, resource, *, field="models"):
     """Read metadata from the same pinned listener without generating or changing residency."""
     connection = HTTPConnection("127.0.0.1", _OLLAMA_PORT, timeout=3)
     try:
@@ -535,7 +535,12 @@ def _ollama_model_metadata(listener_handle, listener, resource):
             data = response.read(_MAX_RESPONSE_BYTES + 1)
             if response.status != 200 or len(data) > _MAX_RESPONSE_BYTES:
                 raise ClaimError("Ollama model metadata is unavailable.")
-        models = _strict_json(data, "Ollama model metadata")["models"]
+        value = _strict_json(data, "Ollama model metadata")[field]
+        if field == "version":
+            if not isinstance(value, str) or not value:
+                raise ClaimError("Ollama server version is invalid.")
+            return value
+        models = value
         if not isinstance(models, list) or any(not isinstance(model, dict) for model in models):
             raise ClaimError("Ollama model metadata is invalid.")
         return models
@@ -579,6 +584,9 @@ class _StartupLog:
         self.initial = path.stat()
 
     def __call__(self, started_utc, ended_utc):
+        return _startup_in_exchange(self.read(), self.blob, started_utc, ended_utc)
+
+    def read(self):
         with self.path.open("rb") as stream:
             current = os.fstat(stream.fileno())
             if (self.path.resolve(strict=True) != self.path or not os.path.samestat(self.initial, current)
@@ -588,7 +596,7 @@ class _StartupLog:
             data = stream.read(512 * 1024 + 1)
         if len(data) > 512 * 1024:
             raise ClaimError("Ollama startup segment exceeds the evidence bound.")
-        return _startup_in_exchange(data, self.blob, started_utc, ended_utc)
+        return data
 
 
 def _startup_in_exchange(data, blob, started_utc, ended_utc):

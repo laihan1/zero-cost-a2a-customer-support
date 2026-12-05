@@ -54,7 +54,7 @@ async def respond(request):
     assert len(body['messages']) == 2 and body['messages'][1]['role'] == 'user'
     if fault == 'runner_crash':
         os._exit(73)
-    if fault == 'timeout':
+    if fault == 'timeout' or (fault == 'final_timeout' and sequence == 200):
         raise httpx.ReadTimeout('synthetic timeout', request=request)
     if fault == 'terminal':
         raise RuntimeError('synthetic terminal exception')
@@ -458,3 +458,40 @@ def test_persistence_cannot_authorize_after_stop_or_expiry(tmp_path, monkeypatch
     assert sum(e["kind"] == "dispatch" for e in read(monitor_artifact)["authorization_events"]) == attempted
 
 
+
+
+def test_dispatch_ack_loss_commits_uncertain_dispatch_and_latches(tmp_path):
+    run = OfflineRun(tmp_path / "ack-loss")
+    with run.launch() as (channel, _child):
+        assert run.peer.serve_once(channel)["status"] == "ready"
+        assert run.peer.serve_once(channel)["status"] == "permit"
+
+        class LostReply:
+            receive = channel.receive
+
+            def reply(self, response, timeout):
+                assert response["status"] == "ready"
+                assert run.store.evidence(run.peer.claim)[1][-1]["kind"] == "dispatch"
+                channel.close()
+                raise ConnectionError("injected reply loss")
+
+        with pytest.raises(ConnectionError, match="injected reply loss"):
+            run.peer.serve_once(LostReply())
+
+    final = run.reconcile()
+    assert final["dispatch_count"] == 1
+    assert final["observed_outcome_count"] == run.count_calls() == 0
+    assert final["stop_reason"] == "control_channel_failure"
+    assert "server_drain_unconfirmed" in final["additional_stop_reasons"]
+
+
+def test_final_timeout_stays_partial_and_preserves_original_failure(tmp_path):
+    run = OfflineRun(tmp_path / "final-timeout")
+    assert run.execute(fault="final_timeout") == 1
+    assert run.trace[-2:] == [("outcome", "ack"), ("drain", "stop")]
+    final = run.reconcile()
+    assert final["status"] == "partial"
+    assert final["dispatch_count"] == final["observed_outcome_count"] == run.count_calls() == 200
+    assert final["stop_reason"] == "server_drain_unconfirmed"
+    assert read(run.raw)["cases"][-1]["error_category"] == "llm_timeout"
+    assert read(run.raw)["run"]["termination"] is None

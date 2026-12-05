@@ -370,6 +370,12 @@ def restore_environment(previous):
 
 
 def main(argv=None):
+    return _run(argv)
+
+
+def _run(argv, *, coordinator=None, results_dir=None, git_state=None):
+    results_dir = RESULTS_DIR if results_dir is None else results_dir
+    git_state = git_output if git_state is None else git_state
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", required=True, choices=("keyword", "llm"))
     parser.add_argument("--model", help="Override LLM_MODEL for this run (LLM mode only).")
@@ -410,11 +416,11 @@ def main(argv=None):
             except OSError as exc:
                 raise formal.FormalControlError("Cannot verify formal protocol bytes.") from exc
             context = formal.load_context(
-                args.formal_context, config, digest, git_output("rev-parse", "HEAD"),
-                git_output("status", "--porcelain", "--untracked-files=normal"), protocol_sha256,
+                args.formal_context, config, digest, git_state("rev-parse", "HEAD"),
+                git_state("status", "--porcelain", "--untracked-files=normal"), protocol_sha256,
             )
-            path = raw_path(RESULTS_DIR, context)
-            control = formal.FormalControl(context, formal.open_coordinator(context))
+            path = raw_path(results_dir, context)
+            control = formal.FormalControl(context, (coordinator or formal.open_coordinator)(context))
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -422,7 +428,7 @@ def main(argv=None):
     result_args = (args.mode, config, digest, len(selected))
     result = new_result(*result_args) if control is None else new_result(*result_args, control)
     if path is None:
-        path = RESULTS_DIR / f"intent-{args.mode}-{uuid4().hex}.json"
+        path = results_dir / f"intent-{args.mode}-{uuid4().hex}.json"
     output_failed = False
     previous = {key: os.environ.get(key) for key in ("LLM_ENABLED", "LLM_MODEL")} if config else {}
     execution_finished = False
@@ -444,8 +450,8 @@ def main(argv=None):
                 execution_error = exc
                 raise
         if control is not None and control.stop_reason is None:
-            commit = git_output("rev-parse", "HEAD")
-            status = git_output("status", "--porcelain", "--untracked-files=normal")
+            commit = git_state("rev-parse", "HEAD")
+            status = git_state("status", "--porcelain", "--untracked-files=normal")
             if commit != control.context["execution_commit"] or status != "":
                 control.stop("identity_drift")
         execution_finished = control is None or control.finish()

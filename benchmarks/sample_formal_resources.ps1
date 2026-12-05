@@ -173,6 +173,14 @@ function Get-ProcessSample {
             return $result
         }
         $child = $children[0]
+        $formalChild = $config.PSObject.Properties['formal_child_executable']
+        if ($null -ne $formalChild -and (
+            $child.ExecutablePath -ine $formalChild.Value -or
+            $child.ParentProcessId -ne $serverPid -or
+            $child.CreationDate -lt $server.CreationDate
+        )) {
+            return $result
+        }
         $result.child = Get-ProcessIdentity $child
         $result.child_status = 'ok'
         $memory = Get-Process -Id $result.child.pid
@@ -181,7 +189,8 @@ function Get-ProcessSample {
             $startDifference = [math]::Abs(
                 $memory.StartTime.ToUniversalTime().Ticks - $child.CreationDate.ToUniversalTime().Ticks
             )
-            if ($startDifference -ge 10 -or $memory.HasExited) {
+            if ($startDifference -ge 10 -or $memory.HasExited -or
+                ($null -ne $formalChild -and $memory.Path -ine $formalChild.Value)) {
                 $result.child = $null
                 $result.child_status = 'unavailable'
                 return $result

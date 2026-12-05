@@ -79,3 +79,59 @@ def test_supplemented_sampler_publishes_exact_binding_once(tmp_path, monkeypatch
     with pytest.raises(ClaimError, match="one-time admission"):
         admission.start_supplemented_sampler(**options)
     spawn.assert_called_once()
+
+
+@pytest.mark.skipif(admission.os.name != "nt", reason="Windows PowerShell sampler")
+@pytest.mark.parametrize("fault", ["none", "cim_image", "native_image", "parent", "pid_reuse"])
+def test_windows_sampler_checks_actual_child_image_and_lifetime(fault):
+    import json
+    import os
+    from pathlib import Path
+    import subprocess
+
+    sampler = Path(admission.__file__).with_name("sample_formal_resources.ps1")
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    code = r"""
+. 'SAMPLER'
+$fault = 'FAULT'
+$config = [pscustomobject]@{
+    port = 11434; child_names = @('llama-server.exe')
+    formal_child_executable = 'C:\trusted\llama-server.exe'
+}
+$utc = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+function Get-NetTCPConnection { param($State) [pscustomobject]@{ LocalPort=11434; OwningProcess=101 } }
+function Get-CimInstance {
+    param($ClassName, $Filter)
+    if ($Filter -eq 'ProcessId = 101') {
+        return [pscustomobject]@{ ProcessId=101; ParentProcessId=1; CreationDate=$utc }
+    }
+    [pscustomobject]@{
+        ProcessId=202; ParentProcessId=$(if($fault -eq 'parent'){99}else{101})
+        CreationDate=$utc.AddSeconds(1); Name='llama-server.exe'
+        ExecutablePath=$(if($fault -eq 'cim_image'){'C:\wrong\llama-server.exe'}else{$config.formal_child_executable})
+    }
+}
+function Get-Process {
+    param($Id)
+    $item = [pscustomobject]@{
+        StartTime=$(if($fault -eq 'pid_reuse'){$utc.AddSeconds(2)}else{$utc.AddSeconds(1)})
+        HasExited=$false; WorkingSet64=1024; PrivateMemorySize64=2048
+        Path=$(if($fault -eq 'native_image'){'C:\wrong\llama-server.exe'}else{$config.formal_child_executable})
+    }
+    Add-Member -InputObject $item -MemberType ScriptMethod -Name Dispose -Value {}
+    $item
+}
+Get-ProcessSample | ConvertTo-Json -Compress
+"""
+    code = code.replace("SAMPLER", str(sampler).replace("'", "''")).replace("FAULT", fault)
+    result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", code],
+                            text=True, capture_output=True, timeout=15, check=True)
+    sample = json.loads(result.stdout)
+    if fault == "none":
+        assert sample["child_status"] == "ok"
+        assert sample["child"]["pid"] == 202
+        assert sample["working_set"] == 1024
+    else:
+        assert sample["child_status"] == "unavailable"
+        assert sample["child"] is None
+        assert sample["working_set"] is None

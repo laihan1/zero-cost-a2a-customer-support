@@ -1,4 +1,5 @@
 import asyncio
+import getpass
 import json
 import os
 import platform
@@ -7,6 +8,8 @@ from time import sleep
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -118,7 +121,7 @@ def run_keyword(session, calibrated):
     return manifest["attempted_case_count"]
 
 
-def run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes, *, fault=None, launcher=None):
+def run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes, *, fault=None, launcher=None, password=None, deferred=False):
     ctx = context_for(slot, calibrated)
     anchor = session.last_end - timedelta(seconds=20)
     clock = [0.0]
@@ -160,7 +163,8 @@ def run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes, *, fault=N
     for i in range(10):
         sample(i)
     session.begin(ctx, grant_for(ctx), snapshot(ctx, utc(9)), monitor=monitor, unloaded=(0, 10),
-                  resident=(20, 23), formal_window=(23, 83), anchor_utc=utc(0), child=CHILD)
+                  resident=(20, 23), formal_window=(23, 83), anchor_utc=utc(0), child=CHILD,
+                  defer_runner=deferred)
     if fault == "missing":
         session.last_end = None
         with pytest.raises(ClaimError, match="completion"):
@@ -175,6 +179,11 @@ def run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes, *, fault=N
                                monkeypatch=monkeypatch))
     for i in range(10, 24):
         sample(i)
+    if deferred:
+        session._bind_resident_runner(
+            child=CHILD, resident=(20, 23), formal_window=(23, 83),
+            mapping={"current_luid": calibrated.adapter_luid, "paths": dict(calibrated.counter_paths)},
+        )
     sleep(max(0, (anchor + timedelta(seconds=23) - datetime.now(UTC)).total_seconds()))
     context_path, count_path = tmp_path / f"{slot}.json", tmp_path / f"{slot}.txt"
     context_path.write_bytes(json_bytes(ctx))
@@ -183,7 +192,10 @@ def run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes, *, fault=N
     argv = [sys.executable, "-B", "-c", CHILD_CODE, str(context_path), str(session.store.results), str(count_path), ""]
     if launcher:
         count_path = session.active["directory"] / "fixture-calls.log"
-        response, exit_code = launcher.run_fixture()
+        response, exit_code = (launcher.run_fixture() if password is None else
+                               launcher.run_cross_account_fixture(
+                                   password=password, full=True, runtime=os.environ["A2A_SYNTHETIC_RUNTIME"],
+                               ))
     else:
         with transport.launch_runner(argv, ctx, env=env, cwd=ROOT) as (channel, child):
             response = session.serve_runner(channel)
@@ -202,9 +214,18 @@ def test_complete_isolated_session(tmp_path, calibrated, monkeypatch):
     def authorize(request):
         grants.append(request)
         return True
-    launcher = None
+    launcher = password = None
     if os.name == "nt":
         protected = tmp_path / "protected"
+        if os.environ.get("A2A_VERIFY_CROSS_ACCOUNT") == "1":
+            name = f"phase-4-2-{uuid4().hex}"
+            root = Path("C:/A2A-Benchmark")
+            tmp_path = root / "raw" / name
+            protected = root / "protected" / name
+            tmp_path.mkdir()
+            print(f"Synthetic evidence: {tmp_path} and {protected}")
+            password = getpass.getpass("Local a2a_runner password: ")
+            assert password
         protected.mkdir()
         ledger = AuthorityLedger(protected)
         consume = ledger.consume
@@ -226,7 +247,8 @@ def test_complete_isolated_session(tmp_path, calibrated, monkeypatch):
         session.cold(slot, observe(probes, now, now, unloaded=True, monkeypatch=monkeypatch))
     requests = 0
     for slot in comparison.SLOTS:
-        count, sent = run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes, launcher=launcher)
+        count, sent = run_llm(session, calibrated, slot, tmp_path, monkeypatch, probes, launcher=launcher, password=password,
+                              deferred=True)
         classifications += count
         requests += sent
     assert classifications == 1000
@@ -241,6 +263,11 @@ def test_complete_isolated_session(tmp_path, calibrated, monkeypatch):
         altered = json.loads(path.read_bytes())
         altered["origin"] = "formal_execution"
         path.write_bytes(json_bytes(altered))
+        from benchmarks.formal_launcher import seal_formal_evidence
+
+        with pytest.raises(ClaimError, match="Authority recorded this session as isolated"):
+            seal_formal_evidence(ledger, session.store.results, path.name,
+                                 expected_index_sha256=sha256(path.read_bytes()))
         with pytest.raises(ClaimError, match="does not match"):
             launcher.seal_index(path)
         path.write_bytes(json_bytes(session.index))

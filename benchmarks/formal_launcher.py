@@ -1,4 +1,4 @@
-"""Authority-side launch and protected observations for isolated verification only."""
+"""Authority-side launch, native exit observations, and protected evidence sealing."""
 
 import json
 import os
@@ -17,6 +17,7 @@ from benchmarks.formal_windows_runner import WindowsRunner
 
 
 _WINDOWS_RUNTIME = Path("C:/A2A-Benchmark/trusted/offline-2d-supplement")
+_FULL_FIXTURE_SHA256 = "92c6f3e4b554f560612d2b3d41cccfdbf587f1a6723354b5d234ff073e9d8907"
 _FIXTURE_SHA256 = "846d3396e6e8c3a796115a3ad4d7227d85e99eb034c53a13dbc9aafdd92fb471"
 
 
@@ -65,10 +66,11 @@ class OfflineAuthorityLauncher:
                 or ledger.path.parent.is_relative_to(session.store.results)
                 or session.store.results.is_relative_to(ledger.path.parent)):
             raise ClaimError("Protected observations must be separate from the results tree.")
+        ledger.mark_isolated(session.index["session_id"])
         self.ledger = ledger
         self.session = session
 
-    def run_cross_account_fixture(self, *, password):
+    def run_cross_account_fixture(self, *, password, full=False, runtime=None):
         """Prove one simulated permit and stop before any case dispatch."""
         if os.name != "nt":
             raise ClaimError("Cross-account verification requires Windows.")
@@ -78,8 +80,11 @@ class OfflineAuthorityLauncher:
         active = self.session.active
         context_path = active["directory"] / "fixture-context.json"
         calls = active["directory"] / "fixture-calls.log"
-        executable = _WINDOWS_RUNTIME / "python.exe"
-        worker = _WINDOWS_RUNTIME / "app/benchmarks/formal_fixture_worker.py"
+        runtime = _WINDOWS_RUNTIME if runtime is None else Path(runtime)
+        if runtime.parent != _WINDOWS_RUNTIME.parent or runtime.resolve(strict=True) != runtime:
+            raise ClaimError("Synthetic worker requires an unredirected staged runtime.")
+        executable = runtime / "python.exe"
+        worker = runtime / "app/benchmarks/formal_fixture_worker.py"
         identity = None
 
         def spawn(argv, *, env, cwd):
@@ -101,25 +106,31 @@ class OfflineAuthorityLauncher:
                     or not self.ledger.path.parent.is_relative_to(protected)
                     or active["directory"].resolve(strict=True) != active["directory"]):
                 raise ClaimError("Cross-account fixture requires the accepted raw and protected roots.")
+            allowed_workers = {_FULL_FIXTURE_SHA256} if full else {_FIXTURE_SHA256, _FULL_FIXTURE_SHA256}
             if (executable.resolve(strict=True) != executable or worker.resolve(strict=True) != worker
-                    or sha256(worker.read_bytes()) != _FIXTURE_SHA256):
+                    or sha256(worker.read_bytes()) not in allowed_workers):
                 raise ClaimError("Fixed worker does not match the accepted protected runtime.")
             if not self.ledger.admit_launch(active["authorization"]):
                 raise ClaimError("Missing, expired or replayed launch admission.")
             publish(context_path, json_bytes(peer.context))
             env = {"SystemRoot": str(root), "WINDIR": str(root), "PATH": str(root / "System32"),
                    "PATHEXT": ".EXE", "PYTHONNOUSERSITE": "1"}
+            if full:
+                env["A2A_FIXTURE_VERIFY_AUTHORITY"] = "1"
             argv = [str(executable), "-I", "-B", "-m", "benchmarks.formal_fixture_worker",
                     str(context_path), str(self.session.store.results), str(calls)]
-            with launch_runner(argv, peer.context, env=env, cwd=_WINDOWS_RUNTIME, timeout=15,
+            with launch_runner(argv, peer.context, env=env, cwd=runtime, timeout=15,
                                spawn=spawn, verify_peer=verify_peer) as (channel, child):
-                response = self._exercise_cross_account_peer(peer, channel, child)
+                response = (self.session.serve_runner(channel) if full else
+                            self._exercise_cross_account_peer(peer, channel, child))
                 exit_code = child.wait(timeout=10)
-                if exit_code != 1 or calls.exists():
+                if full and (exit_code != 0 or not peer.finished):
+                    raise ClaimError("The synthetic Runner did not complete its authenticated attempt.")
+                if not full and (exit_code != 1 or calls.exists()):
                     raise ClaimError("Cross-account fixture did not verify a clean pre-dispatch stop.")
                 self._seal("exit", {
                     "context": peer.context, "process": identity, "exit_code": exit_code,
-                    "control_status": response["status"], "dispatch_allowed": False,
+                    "control_status": response["status"], "dispatch_allowed": full,
                 })
                 return response, exit_code
         except BaseException:
@@ -127,7 +138,8 @@ class OfflineAuthorityLauncher:
                 peer.cancel()
             raise
         finally:
-            self.session.blocked = True
+            if not full or not peer.finished:
+                self.session.blocked = True
 
     @staticmethod
     def _exercise_cross_account_peer(peer, channel, child):
@@ -276,6 +288,8 @@ def seal_formal_evidence(ledger, results, index_name, *, expected_index_sha256, 
         raise ClaimError("Only formal-origin evidence can enter this verifier.")
     # Reject unaudited submission before copying any Runner-supplied artifacts.
     index = comparison._index_document(data)
+    if ledger.is_isolated(index["session_id"]):
+        raise ClaimError("Authority recorded this session as isolated.")
     binding = index.get("mapping_binding", {})
     calibration = index["calibration"]
     reader.artifact(calibration, "frozen calibration")
@@ -288,6 +302,8 @@ def seal_formal_evidence(ledger, results, index_name, *, expected_index_sha256, 
     )
     if not ledger.verify_review(request):
         raise ClaimError("Independent session review is missing.")
+    if ledger.native_session_registered(index["session_id"], index["authorization_id"]):
+        _verify_native_attempts(protected, reader, index)
     destination = Path(tempfile.mkdtemp(prefix="s-", dir=protected))
     OfflineAuthorityLauncher._copy_references(reader, destination, index)
     publish(destination / index_name, data)
@@ -302,10 +318,42 @@ def seal_formal_evidence(ledger, results, index_name, *, expected_index_sha256, 
     return report
 
 
+def _verify_native_attempts(protected, reader, index):
+    """Require Authority-owned launch, exit and sampler evidence for native LLM slots."""
+    trusted = comparison._Reader(protected)
+    for event in index["events"]:
+        if event["kind"] != "attempt" or event["slot_id"] == comparison.KEYWORD:
+            continue
+        manifest = comparison._strict_json(reader.artifact(event["manifest"], "attempt"), "attempt")
+        if manifest["status"] != "complete":
+            continue
+        context = manifest["context"]
+        digest = sha256(json_bytes(context))
+        process, exit_record, monitor = (
+            comparison._strict_json(trusted.read(f"formal-{kind}-{digest}.json"), "native observation")
+            for kind in ("process", "exit", "monitor")
+        )
+        observation = process.get("observation")
+        monitoring = comparison._strict_json(
+            reader.artifact(manifest["artifacts"]["monitoring"], "monitoring"), "monitoring",
+        )
+        if (any(item.get("context") != context for item in (process, exit_record, monitor))
+                or any(item.get("origin") != "authority_native_runner" for item in (process, exit_record))
+                or not isinstance(observation, dict) or type(observation.get("pid")) is not int
+                or type(observation.get("creation_filetime")) is not int
+                or exit_record.get("observation") != {"process": observation, "exit_code": 0}
+                or monitor.get("origin") != "authority_formal_monitoring"
+                or monitor.get("sampler_exit_code") != 0
+                or monitor.get("mapping_binding") != index.get("mapping_binding")
+                or monitoring["samples"] != monitor.get("samples", [])[:len(monitoring["samples"])]):
+            raise ClaimError("Attempt is missing matching protected native observations.")
+
+
 class FormalIndexProducer:
     """Build a formal evidence index from Authority events. This does not launch a worker."""
 
-    def __init__(self, ledger, results, grant, calibration, *, mapping_verifier=None):
+    def __init__(self, ledger, results, grant, calibration, *, mapping_verifier=None,
+                 environment=None, runtime_hashes=None):
         reader = comparison._Reader(results)
         if (not isinstance(ledger, AuthorityLedger) or reader.root.is_relative_to(ledger.path.parent)
                 or ledger.path.parent.is_relative_to(reader.root)
@@ -326,10 +374,14 @@ class FormalIndexProducer:
                 "proposal_sha256": grant.mapping_proposal_sha256,
             }
         draft = comparison._index_document(json_bytes(index))
+        scope = draft if runtime_hashes is None else {
+            "index": draft, "schedule": comparison.SCHEDULE,
+            "environment": environment, "runtime_hashes": runtime_hashes,
+        }
         if (calibration.sha256 != comparison.CALIBRATION_SHA256
                 or sha256(calibration.payload) != calibration.sha256
                 or sha256(comparison._PROTOCOL.read_bytes()) != comparison.PROTOCOL_SHA256
-                or grant.index_sha256 != sha256(json_bytes(draft))
+                or grant.index_sha256 != sha256(json_bytes(scope))
                 or grant.artifacts != ((reference["path"], reference["sha256"]),)):
             raise ClaimError("Session grant does not bind the exact initial formal index.")
         target = reader.root / "calibration"
@@ -342,12 +394,13 @@ class FormalIndexProducer:
             if (not isinstance(approved, dict) or approved.get("execution_authorized") is not False
                     or any(approved.get(key) != digest for key, digest in index["mapping_binding"].items())):
                 raise ClaimError("Independent supplemental mapping does not match the session grant.")
-        if not ledger.consume(grant):
+        if not ledger.consume_formal_session(grant):
             raise ClaimError("Session authorization is missing, expired, mismatched or replayed.")
         target.mkdir(exist_ok=True)
         publish(reader.root.joinpath(*reference["path"].split("/")), calibration.payload)
         self.reader = reader
         self._draft_bytes = json_bytes(draft)
+        self.mapping = approved if "mapping_binding" in index else None
 
     def publish_index(self, events):
         if type(events) is not list:

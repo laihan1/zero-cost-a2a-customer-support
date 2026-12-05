@@ -26,7 +26,7 @@ def start_sampler(*, calibration, observed_luid, observed_paths, monitor, config
 
 def start_supplemented_sampler(*, ledger, request, monitor, config_path, sampler_path,
                                sampler_sha256, approval_root, proposal_root, approval_sha256,
-                               calibration, current):
+                               calibration, current, formal_child_executable=None):
     """Recheck current Authority evidence and durably reserve one mapped sampler."""
     try:
         if not isinstance(ledger, AuthorityLedger):
@@ -52,6 +52,7 @@ def start_supplemented_sampler(*, ledger, request, monitor, config_path, sampler
             owner={"session_id": request.session_id, "attempt_id": request.item_id,
                    "authorization_id": request.authorization_id, "monitoring_id": monitor.monitoring_id},
             **({"diagnostic": True} if request.kind == "live_diagnostic_monitor_authorization" else {}),
+            **({"formal_child_executable": formal_child_executable} if formal_child_executable else {}),
         )
     except (OSError, ValueError, AttributeError, KeyError):
         monitor.sampler_failed("supplemented_sampler_rejected")
@@ -59,7 +60,7 @@ def start_supplemented_sampler(*, ledger, request, monitor, config_path, sampler
 
 
 def _start_sampler(monitor, config_path, sampler_path, sampler_sha256, instance, counters,
-                   *, mapping_binding=None, diagnostic=False, owner=None):
+                   *, mapping_binding=None, diagnostic=False, owner=None, formal_child_executable=None):
     sampler_path = Path(sampler_path)
     config_path = Path(config_path)
     try:
@@ -67,6 +68,10 @@ def _start_sampler(monitor, config_path, sampler_path, sampler_sha256, instance,
             raise ClaimError("Authority sampler and configuration require canonical Windows paths.")
         if sha256(sampler_path.read_bytes()) != sampler_sha256:
             raise ClaimError("Authority sampler fingerprint mismatch.")
+        if formal_child_executable is not None:
+            child = Path(formal_child_executable)
+            if child.name.casefold() != "llama-server.exe" or child.resolve(strict=True) != child or not child.is_file():
+                raise ClaimError("Formal sampler requires the exact trusted inference executable.")
         system = Path(os.environ["SystemRoot"]).resolve(strict=True)
         powershell = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
         if powershell.resolve(strict=True) != powershell:
@@ -77,9 +82,12 @@ def _start_sampler(monitor, config_path, sampler_path, sampler_sha256, instance,
         publish(config_path, json_bytes({
             "monitoring_id": monitor.monitoring_id, "adapter_id": monitor.adapter_id,
             "adapter_instance": instance, "anchor": monitor.anchor,
-            "port": 11434, "child_names": ["ollama.exe", "ollama_llama_server.exe"]
-            + (["llama-server.exe"] if diagnostic else []),
+            "port": 11434, "child_names": (
+                ["llama-server.exe"] if formal_child_executable else
+                ["ollama.exe", "ollama_llama_server.exe"] + (["llama-server.exe"] if diagnostic else [])
+            ),
             "counters": counters,
+            **({"formal_child_executable": str(formal_child_executable)} if formal_child_executable else {}),
             **({"supplemental": True} if diagnostic else {}),
             **({"mapping_binding": mapping_binding} if mapping_binding is not None else {}),
             **({"stop_path": str(stop_path)} if owner is not None else {}),

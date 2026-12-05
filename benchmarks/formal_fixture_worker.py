@@ -1,6 +1,7 @@
 """Fixed synthetic child for the isolated Authority launcher."""
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ import httpx
 from benchmarks import formal_intent_run as formal
 from benchmarks import formal_transport as transport
 from benchmarks import run_intent_benchmark as runner
+from benchmarks.formal_windows_runner import verify_authority_socket
 from shared import llm_client
 
 
@@ -39,7 +41,13 @@ def main():
         TimeoutException=httpx.TimeoutException, RequestError=httpx.RequestError,
         HTTPStatusError=httpx.HTTPStatusError,
     )
-    with transport.connect_runner(context) as channel:
+    def verify_peer(socket):
+        identity = Path(sys.executable).resolve().parent / "authority.sid"
+        verify_authority_socket(socket, identity.read_text(encoding="ascii").strip())
+
+    with transport.connect_runner(
+        context, verify_peer=verify_peer if os.environ.get("A2A_FIXTURE_VERIFY_AUTHORITY") == "1" else None,
+    ) as channel:
         formal.open_coordinator = lambda _: channel.exchange
         return runner.main([
             "--mode", "llm", "--model", context["candidate"]["tag"],

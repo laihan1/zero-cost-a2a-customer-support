@@ -51,7 +51,7 @@ class OfflinePreflight:
 class OfflineCoordinator:
     """Single attempt. Feed requests from an injected accepted CoordinatorChannel."""
 
-    def __init__(self, store, context, grant, preflight, monitor, *, calibration=None, unloaded_end=None):
+    def __init__(self, store, context, grant, preflight, monitor, *, calibration=None, unloaded_end=None, claim=None, adapter_luid=None):
         if not isinstance(preflight, OfflinePreflight):
             raise ClaimError("Independent offline evidence is required.")
         self.context = json.loads(json_bytes(context))
@@ -60,13 +60,13 @@ class OfflineCoordinator:
             raise ClaimError("Monitor association mismatch.")
         if calibration is not None:
             calibration.verify_context(self.context)
-            if (monitor.adapter_id != f"RX7600XT-DXGI-{calibration.adapter_luid}"
+            if (monitor.adapter_id != f"RX7600XT-DXGI-{adapter_luid or calibration.adapter_luid}"
                     or calibration.unloaded_baseline(monitor, unloaded_end) is None):
                 raise ClaimError("Monitoring does not match the approved unloaded baseline.")
         self.store = store
         self.monitor = monitor
         self.version = preflight.ollama_version
-        self.claim = store.claim_attempt(self.context, grant, asdict(preflight))
+        self.claim = claim if claim is not None else store.claim_attempt(self.context, grant, asdict(preflight))
         self.sequence = 1
         self.stop_reason = None
         self.started = False
@@ -129,8 +129,17 @@ class OfflineCoordinator:
 
     def serve_once(self, channel, *, receive_timeout=20):
         """Use C.1 framing/authentication. The caller owns channel and process lifetime."""
-        request = channel.receive(receive_timeout)
-        return self.handle(request, send=lambda response: channel.reply(response, 0.5))
+        try:
+            request = channel.receive(receive_timeout)
+            return self.handle(request, send=lambda response: channel.reply(response, 0.5))
+        except BaseException:
+            try:
+                self._latch("control_channel_failure",
+                            "server_drain_unconfirmed" if self.in_flight or self.drain_required else None)
+            except Exception:
+                # Preserve the transport error even if the journal is unavailable.
+                self.stop_reason = self.stop_reason or "control_channel_failure"
+            raise
 
     def handle(self, request, *, send=None):
         """Gate the final reply and journal successful handoff separately from intent.
@@ -157,15 +166,17 @@ class OfflineCoordinator:
                     event = "dispatch", {**self.permit, "authorized_monotonic": self.monitor.clock()}
                 elif kind == "finish":
                     event = "finish_ack", {"attempted": CASE_COUNT}
+            if event is not None and event[0] == "dispatch":
+                # Commit before handing off the ACK. A failed socket write may
+                # still have reached the Runner; never issue another permit.
+                self.store.record(self.claim, *event)
+                self.in_flight = True
             if send is not None:
                 send(response)
-            if event is not None:
-                if event[0] == "dispatch":
-                    self.in_flight = True
-                elif event[0] == "finish_ack":
+            if event is not None and event[0] != "dispatch":
+                self.store.record(self.claim, *event)
+                if event[0] == "finish_ack":
                     self.finished = True
-        if event is not None:
-            self.store.record(self.claim, *event)
         return response
 
     def _prepare(self, request):
@@ -209,6 +220,11 @@ class OfflineCoordinator:
             self._latch(monitoring_stop, "consecutive_failures" if threshold else None,
                         "identity_drift" if expired else None,
                         "control_channel_failure" if (request.get("boundary_stop") == "consecutive_failures") != threshold else None)
+            if self.store.formal and category == "llm_unavailable":
+                # The client category also includes connection loss after the
+                # request was sent. It cannot prove absence of server work.
+                self.drain_required = {key: request[key] for key in _TARGET}
+                self._latch("server_drain_unconfirmed")
             if self.stop_reason and self.drain_required:
                 self._latch("server_drain_unconfirmed")
             self.sequence += 1
@@ -293,11 +309,11 @@ def _sample_record(sample):
 
 
 def reconcile_attempt(store, claim, *, exit_code=None, monitor=None, monitor_window=None, postflight=None,
-                      calibration=None):
-    """Seal a manifest after verified runner exit or explicit interrupted-owner recovery."""
+                      calibration=None, verified_unlaunched=False, prelaunch_stop=None):
+    """Seal after verified exit, recovery, or cancellation before worker launch."""
     pending, events, state = store.evidence(claim)
     interrupted = state == "interrupted"
-    if not interrupted and type(exit_code) is not int:
+    if not interrupted and type(exit_code) is not int and not (verified_unlaunched and state == "pending"):
         raise ClaimError("Runner exit must be observed before finalization.")
     context = pending["context"]
     keyword = context["slot_id"] == "keyword"
@@ -315,6 +331,10 @@ def reconcile_attempt(store, claim, *, exit_code=None, monitor=None, monitor_win
     dispatches = [event for event in events if event["kind"] == "dispatch"]
     finish = [event for event in events if event["kind"] == "finish_ack"]
     stops = list(dict.fromkeys(reason for event in events if event["kind"] == "stop" for reason in event["reasons"]))
+    if prelaunch_stop is not None:
+        if not verified_unlaunched or prelaunch_stop not in formal.STOP_REASONS:
+            raise ClaimError("Prelaunch stop requires a verified unlaunched attempt.")
+        stops.append(prelaunch_stop)
 
     pending_file = directory / "pending.json"
     if (not pending_file.is_file() or pending_file.is_symlink()
@@ -385,7 +405,7 @@ def reconcile_attempt(store, claim, *, exit_code=None, monitor=None, monitor_win
                 "monitoring_id": monitor.monitoring_id,
                 "window": monitor_window, "summary": monitoring,
                 "final_health": asdict(state_now),
-                "samples": [_sample_record(sample) for sample in monitor.samples()],
+                "samples": [_sample_record(sample) for sample in monitor.samples() if sample.slot < monitor_window[1]],
                 "authorization_events": [
                     {key: event[key] for key in ("kind", "sequence", "case_id", "permit_id", "authorized_monotonic")}
                     for event in events if event["kind"] in ("permit_issued", "dispatch")
@@ -478,7 +498,11 @@ def reconcile_attempt(store, claim, *, exit_code=None, monitor=None, monitor_win
         "stop_reason": stops[0] if stops else None, "additional_stop_reasons": stops[1:],
         "runner_exit_status": exit_code, "runner_evidence": receipt,
         "artifacts": artifacts, "structural_eligibility": structural,
-        "protocol_compliance": {"status": "ineligible", "reasons": ["isolated_offline_verification"]},
+        "protocol_compliance": (
+            {"status": "compliant", "reasons": []} if store.formal and status == "complete" else
+            {"status": "ineligible", "reasons": ["execution_incomplete" if store.formal else
+                                                "isolated_offline_verification"]}
+        ),
         "missing_evidence": missing, "deviations": deviations,
     })
 

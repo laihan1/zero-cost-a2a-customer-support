@@ -29,6 +29,7 @@ class AuthorityMonitoring(ResourceMonitor):
 
     _grant_kind = "attempt_execution_authorization"
     _origin = _ORIGIN
+    _formal_collection = False
 
     def __init__(self, **options):
         super().__init__(**options)
@@ -45,20 +46,21 @@ class AuthorityMonitoring(ResourceMonitor):
 
     def _finalize_slot(self, slot):
         super()._finalize_slot(slot)
-        if self._missing:
+        if self._missing and not self._formal_collection:
             self._latch("monitoring_failure", "required_sample_missing_or_invalid")
 
     def rejected_frame(self, reason):
         with self._lock:
             super().rejected_frame(reason)
-            self._latch("monitoring_failure", "sampler_frame_rejected")
+            if not self._formal_collection:
+                self._latch("monitoring_failure", "sampler_frame_rejected")
 
     def ingest(self, frame):
         with self._lock:
             if self._closing.is_set():
                 return None
             result = super().ingest(frame)
-            if result is None:
+            if result is None and not self._formal_collection:
                 self._latch("monitoring_failure", "sampler_frame_rejected")
             return result
 
@@ -110,7 +112,8 @@ class AuthorityMonitoring(ResourceMonitor):
 
     @contextmanager
     def collect(self, *, ledger, request, context, calibration, observe_current, config_path,
-                sampler_path, sampler_sha256, approval_root, proposal_root, approval_sha256):
+                sampler_path, sampler_sha256, approval_root, proposal_root, approval_sha256,
+                formal_collection=False, formal_child_executable=None):
         """Start the admitted sampler and seal its terminal Authority observation."""
         if (not isinstance(ledger, AuthorityLedger) or request.kind != self._grant_kind
                 or request.session_id != context["session_id"] or request.item_id != context["attempt_id"]
@@ -118,6 +121,12 @@ class AuthorityMonitoring(ResourceMonitor):
                 or context["monitoring_id"] != self.monitoring_id
                 or context["calibration_sha256"] != calibration.sha256):
             raise ClaimError("Monitoring requires an exact isolated attempt and Authority grant.")
+        if formal_collection:
+            if (type(self) is not AuthorityMonitoring or not formal_child_executable
+                    or ledger.is_isolated(request.session_id)):
+                raise ClaimError("Formal collection requires an exact child image and a non-isolated Authority session.")
+            self._formal_collection = True
+            self._origin = "authority_formal_monitoring"
         protected = ledger.path.parent
         paths = [Path(path) for path in (config_path, sampler_path, approval_root, proposal_root)]
         if any(path.resolve() != path or not path.is_relative_to(protected) for path in paths):
@@ -144,6 +153,7 @@ class AuthorityMonitoring(ResourceMonitor):
                 ledger=ledger, request=request, monitor=self, config_path=config_path, sampler_path=sampler_path,
                 sampler_sha256=sampler_sha256, approval_root=approval_root, proposal_root=proposal_root,
                 approval_sha256=approval_sha256, calibration=calibration, current=current,
+                **({"formal_child_executable": formal_child_executable} if formal_collection else {}),
             )
             with self._lock:
                 self._sampler = sampler
@@ -157,7 +167,8 @@ class AuthorityMonitoring(ResourceMonitor):
                 terminal = self.state()
                 self._terminal = terminal
                 self._closing.set()
-            prefix = "isolated" if self._origin == _ORIGIN else "diagnostic"
+            prefix = ("formal" if self._formal_collection else
+                      "isolated" if self._origin == _ORIGIN else "diagnostic")
             name = f"{prefix}-monitor-{sha256(json_bytes(context))}.json"
             snapshot = None
             try:
@@ -173,7 +184,7 @@ class AuthorityMonitoring(ResourceMonitor):
                         "samples": [_sample_record(sample) for sample in self.samples()],
                         "mapping_checks": deepcopy(self._mapping_checks),
                     }
-                    if self._origin != _ORIGIN:
+                    if self._origin == "live_diagnostic_observation":
                         before["observed_children"] = self.child_observations()
                         before["supplemental_observations"] = self.supplemental_observations()
                     path = protected / name.replace(".json", "-before-cleanup.json")
@@ -208,7 +219,7 @@ class AuthorityMonitoring(ResourceMonitor):
                     "final_health": asdict(current_status if current_status.stop_reason else terminal),
                     "samples": [_sample_record(sample) for sample in self.samples()],
                 }
-                if self._origin != _ORIGIN:
+                if self._origin == "live_diagnostic_observation":
                     document["context_sha256"] = sha256(json_bytes(context))
                     document["observed_children"] = self.child_observations()
                     document["supplemental_observations"] = self.supplemental_observations()

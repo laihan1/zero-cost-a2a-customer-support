@@ -179,6 +179,29 @@ class WindowsRunner:
         return {"pid": self.pid, "started_utc": started.isoformat(), "creation_filetime": ticks,
                 "executable": executable}
 
+    def user_sid(self):
+        token = w.HANDLE()
+        open_token = _api("advapi32", "OpenProcessToken", w.BOOL, w.HANDLE, w.DWORD, c.POINTER(w.HANDLE))
+        info = _api("advapi32", "GetTokenInformation", w.BOOL, w.HANDLE, w.DWORD, c.c_void_p,
+                    w.DWORD, c.POINTER(w.DWORD))
+        convert = _api("advapi32", "ConvertSidToStringSidW", w.BOOL, c.c_void_p, c.POINTER(w.LPWSTR))
+        _checked(open_token, self._handle, 0x0008, c.byref(token))
+        try:
+            size = w.DWORD()
+            info(token, 1, None, 0, c.byref(size))
+            if not 0 < size.value <= 65536:
+                raise ClaimError("Unable to query the peer process account.")
+            user = c.create_string_buffer(size.value)
+            _checked(info, token, 1, user, size.value, c.byref(size))
+            sid = w.LPWSTR()
+            _checked(convert, c.cast(user, c.POINTER(c.c_void_p))[0], c.byref(sid))
+            try:
+                return sid.value
+            finally:
+                _api("kernel32", "LocalFree", w.HANDLE, w.HANDLE)(c.cast(sid, w.HANDLE))
+        finally:
+            _checked(_api("kernel32", "CloseHandle", w.BOOL, w.HANDLE), token)
+
     def identify(self, connection, *, exclusive=False):
         """Bind the authenticated socket's exact TCP tuple to the retained process."""
         identity = self._identity()
@@ -249,3 +272,11 @@ def loopback_listener_pid(port):
     if len(owners) != 1:
         raise ClaimError("Inference port has no unique loopback listener.")
     return owners[0]
+
+
+def verify_authority_socket(connection, expected_sid):
+    """Authenticate the coordinator's Windows account on this established TCP tuple."""
+    pid = _socket_owner(connection)
+    with WindowsRunner.existing(pid) as authority:
+        if authority.user_sid() != expected_sid or _socket_owner(connection) != pid or authority.poll() is not None:
+            raise ClaimError("Coordinator socket is not owned by the protected Authority account.")

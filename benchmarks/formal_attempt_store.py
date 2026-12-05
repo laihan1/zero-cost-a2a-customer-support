@@ -139,13 +139,18 @@ CREATE TABLE IF NOT EXISTS events (
 
 
 class AttemptStore:
-    def __init__(self, results):
+    def __init__(self, results, *, protected_state=None):
         self.results = Path(results).resolve()
         root = self.results / "formal"
         root.mkdir(parents=True, exist_ok=True)
         if root.resolve() != root:
             raise ClaimError("Formal ledger path redirects through a filesystem link.")
-        self.path = root / "attempts.sqlite3"
+        self.formal = protected_state is not None
+        state = root if protected_state is None else Path(protected_state)
+        if self.formal and (state.resolve() != state or not state.is_dir()
+                            or state.is_relative_to(self.results) or self.results.is_relative_to(state)):
+            raise ClaimError("Formal attempt state must be outside the Runner results tree.")
+        self.path = state / "attempts.sqlite3"
         if self.path.resolve() != self.path:
             raise ClaimError("Formal ledger redirects through a filesystem link.")
         with self._transaction() as db:
@@ -155,6 +160,9 @@ class AttemptStore:
 
     @contextmanager
     def _transaction(self):
+        if any(path.resolve() != path for path in
+               (self.path, *(self.path.with_name(self.path.name + ext) for ext in ("-journal", "-wal", "-shm")))):
+            raise ClaimError("Attempt ledger or sidecar redirects.")
         db = sqlite3.connect(self.path, timeout=2, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
@@ -200,7 +208,7 @@ class AttemptStore:
         owner = uuid4().hex
         created = utc_now()
         grant_record = {
-            "authorization_id": grant.authorization_id, "scope": "isolated_offline",
+            "authorization_id": grant.authorization_id, "scope": "formal_execution" if self.formal else "isolated_offline",
             "context_sha256": grant.context_sha256, "replaces": grant.replaces,
             "cause": grant.cause, "correction": grant.correction,
         }

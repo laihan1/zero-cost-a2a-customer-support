@@ -124,7 +124,7 @@ class OfflineSession:
         self.index["events"].append({"kind": "cold", "slot_id": slot, "evidence": evidence})
 
     def begin(self, context, grant, before, *, monitor=None, unloaded=None, resident=None, formal_window=None,
-              anchor_utc=None, child=None):
+              anchor_utc=None, child=None, defer_runner=False):
         context, before = json.loads(json_bytes([context, before]))
         slot, attempt = context["slot_id"], context["attempt_id"]
         if not isinstance(grant, OfflineGrant) or grant.context_sha256 != sha256(json_bytes(context)):
@@ -159,7 +159,12 @@ class OfflineSession:
             "ollama_version": before["ollama_version"],
         }
         coordinator = binding = None
-        if model is not None:
+        if model is not None and defer_runner:
+            if (monitor is None or monitor.monitoring_id != context["monitoring_id"]
+                    or before["server"] != asdict(monitor.server)):
+                raise ClaimError("Preflight and monitoring identity differ.")
+            claim = self.store.claim_attempt(context, grant, evidence)
+        elif model is not None:
             for window in (unloaded, resident, formal_window):
                 comparison._window(list(window), "monitor window")
             if (unloaded[1] - unloaded[0] != 10 or resident[1] - resident[0] < 3
@@ -188,6 +193,7 @@ class OfflineSession:
             "context": context, "grant": grant, "before": before, "evidence": evidence, "binding": binding,
             "authorization": authorization,
             "coordinator": coordinator, "claim": claim, "directory": directory, "warmups": [],
+            "monitor": monitor, "deferred": defer_runner, "anchor_utc": anchor_utc, "unloaded": unloaded,
             "warmup_end": None,
         }
         try:
@@ -195,6 +201,35 @@ class OfflineSession:
         except OSError:
             self.blocked = True
             raise
+
+    def _bind_resident_runner(self, *, child, resident, formal_window, mapping):
+        """Attach real resident evidence to the existing attempt after warm-up."""
+        active = self.active
+        if self.blocked or active is None or not active["deferred"] or len(active["warmups"]) != 3:
+            raise ClaimError("Three completed warm-ups are required before binding the Runner.")
+        monitor = active["monitor"]
+        context = active["context"]
+        unloaded = active["unloaded"]
+        for window in (unloaded, resident, formal_window):
+            comparison._window(list(window), "monitor window")
+        anchor_utc = active["anchor_utc"]
+        if (unloaded[1] - unloaded[0] != 10 or resident[1] - resident[0] < 3
+                or resident[1] != formal_window[0] or unloaded[1] > resident[0]
+                or active["warmup_end"] > comparison._time(anchor_utc) + timedelta(seconds=resident[0])
+                or not comparison._is_child(asdict(child), asdict(monitor.server))
+                or monitor.baseline(resident[1], resident=True) is None):
+            raise ClaimError("Resident baseline or inference child is not verified.")
+        luid = mapping["current_luid"]
+        preflight = OfflinePreflight(**{**active["evidence"], "config": LLMConfig(**context["effective_config"])})
+        active["coordinator"] = OfflineCoordinator(
+            self.store, context, active["grant"], preflight, monitor, calibration=self.calibration,
+            unloaded_end=unloaded[1], claim=active["claim"], adapter_luid=luid,
+        )
+        active["binding"] = {
+            "anchor": monitor.anchor, "anchor_utc": anchor_utc, "formal": formal_window,
+            "unloaded": unloaded, "resident_baseline": resident, "server": asdict(monitor.server),
+            "child": asdict(child), "adapter_instance": f"luid_{luid}_phys_0", "counter_paths": mapping["paths"],
+        }
 
     def _check_preflight(self, active):
         data, _ = _load(active["directory"] / "preflight.json", self.store.results)
@@ -204,16 +239,28 @@ class OfflineSession:
 
     def warmup(self, observe):
         active = self.active
-        if self.blocked or active is None or active["coordinator"] is None or len(active["warmups"]) >= 3:
+        if (self.blocked or active is None or active["monitor"] is None
+                or len(active["warmups"]) >= 3):
             raise ClaimError("No warm-up is authorized.")
         self._check_preflight(active)
-        if not active["coordinator"].monitor.state().permits_allowed:
+        monitor = active["monitor"]
+        health = monitor.state()
+        transition_healthy = (
+            active["deferred"] and not health.stop_reason and not health.paused
+            and health.last_valid_sample is not None and monitor.clock() - health.last_valid_sample <= 2
+        )
+        if not health.permits_allowed and not transition_healthy:
             self.blocked = True
             raise ClaimError("Warm-up authorization expired or monitoring stopped.")
         context = active["context"]
         rank = len(active["warmups"]) + 1
         attempt = context["attempt_id"]
         binding = active["binding"]
+        if active["deferred"]:
+            binding = {"anchor_utc": active["anchor_utc"], "unloaded": active["unloaded"]}
+            if self.calibration.unloaded_baseline(active["monitor"], binding["unloaded"][1]) is None:
+                self.blocked = True
+                raise ClaimError("The unloaded baseline is not verified.")
         if self.last_end is None or datetime.now(UTC) < self.last_end:
             raise ClaimError("Preceding slot completion is missing or has not occurred.")
         not_before = active["warmup_end"] or max(
@@ -222,8 +269,8 @@ class OfflineSession:
             comparison._time(binding["anchor_utc"]) + timedelta(seconds=binding["unloaded"][1]),
         )
         ref, ended = self._probe(active["directory"], f"{attempt}-warmup-{rank}", attempt, "warmup", rank,
-                                 formal.SLOTS[context["slot_id"]], observe, binding=binding, not_before=not_before)
-        if ended > comparison._time(binding["anchor_utc"]) + timedelta(seconds=binding["resident_baseline"][0]):
+                                 formal.SLOTS[context["slot_id"]], observe, binding=None if active["deferred"] else binding, not_before=not_before)
+        if not active["deferred"] and ended > comparison._time(binding["anchor_utc"]) + timedelta(seconds=binding["resident_baseline"][0]):
             self.blocked = True
             raise ClaimError("Warm-up overlaps the resident baseline.")
         active["warmup_end"] = ended
@@ -231,7 +278,8 @@ class OfflineSession:
 
     def coordinator(self):
         active = self.active
-        if self.blocked or active is None or len(active["warmups"]) != 3:
+        if (self.blocked or active is None or len(active["warmups"]) != 3
+                or active["coordinator"] is None):
             raise ClaimError("Runner launch requires completed warm-ups.")
         self._check_preflight(active)
         peer = active["coordinator"]
