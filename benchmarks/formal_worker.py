@@ -11,21 +11,35 @@ from benchmarks.formal_transport import connect_runner
 from benchmarks.formal_windows_runner import verify_authority_socket
 
 
+def _protected_checkout(runtime, git, root):
+    checkout = runtime / "app"
+    metadata = checkout / ".git"
+    if (runtime.parent != root / "trusted" or runner.REPO_ROOT != checkout
+            or git != runtime / "git/cmd/git.exe"
+            or checkout.resolve(strict=True) != checkout or not metadata.is_dir()
+            or metadata.resolve(strict=True) != metadata
+            or git.resolve(strict=True) != git or not git.is_file()):
+        raise ValueError("Private Runner requires an unredirected protected Git checkout.")
+    return checkout
+
+
 def main():
     context_path, results, git = map(Path, sys.argv[1:])
     runtime = Path(sys.executable).resolve(strict=True).parent
     root = Path("C:/A2A-Benchmark")
     identity = runtime / "authority.sid"
-    if (os.name != "nt" or runtime.parent != root / "trusted" or runner.REPO_ROOT != runtime / "app"
-            or identity.resolve(strict=True) != identity or git != runtime / "git/cmd/git.exe"
+    if (os.name != "nt" or identity.resolve(strict=True) != identity
             or not results.is_relative_to(root / "raw") or not context_path.is_relative_to(results)):
         raise ValueError("Private Runner must use the staged runtime and approved results tree.")
+    checkout = _protected_checkout(runtime, git, root)
     expected_sid = identity.read_text(encoding="ascii").strip()
     context = json.loads(context_path.read_bytes())
 
     def git_state(*args):
+        _protected_checkout(runtime, git, root)
         return subprocess.check_output(
-            [str(git), *args], cwd=runner.REPO_ROOT, encoding="utf-8", timeout=5,
+            [str(git), "--no-optional-locks", "-c", f"safe.directory={checkout.as_posix()}", *args],
+            cwd=checkout, encoding="utf-8", timeout=5,
         ).strip()
 
     with connect_runner(context, verify_peer=lambda sock: verify_authority_socket(sock, expected_sid)) as channel:
