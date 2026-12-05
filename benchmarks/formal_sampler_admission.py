@@ -49,6 +49,9 @@ def start_supplemented_sampler(*, ledger, request, monitor, config_path, sampler
         return _start_sampler(
             monitor, config_path, sampler_path, sampler_sha256, f"luid_{luid}_phys_0",
             supplement["paths"], mapping_binding=binding,
+            owner={"session_id": request.session_id, "attempt_id": request.item_id,
+                   "authorization_id": request.authorization_id, "monitoring_id": monitor.monitoring_id},
+            **({"diagnostic": True} if request.kind == "live_diagnostic_monitor_authorization" else {}),
         )
     except (OSError, ValueError, AttributeError, KeyError):
         monitor.sampler_failed("supplemented_sampler_rejected")
@@ -56,7 +59,7 @@ def start_supplemented_sampler(*, ledger, request, monitor, config_path, sampler
 
 
 def _start_sampler(monitor, config_path, sampler_path, sampler_sha256, instance, counters,
-                   *, mapping_binding=None):
+                   *, mapping_binding=None, diagnostic=False, owner=None):
     sampler_path = Path(sampler_path)
     config_path = Path(config_path)
     try:
@@ -68,12 +71,18 @@ def _start_sampler(monitor, config_path, sampler_path, sampler_sha256, instance,
         powershell = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
         if powershell.resolve(strict=True) != powershell:
             raise ClaimError("Authority PowerShell path redirects.")
+        stop_path = config_path.with_suffix(".stop")
+        if owner is not None and stop_path.exists():
+            raise ClaimError("Sampler stop path already exists.")
         publish(config_path, json_bytes({
             "monitoring_id": monitor.monitoring_id, "adapter_id": monitor.adapter_id,
             "adapter_instance": instance, "anchor": monitor.anchor,
-            "port": 11434, "child_names": ["ollama.exe", "ollama_llama_server.exe"],
+            "port": 11434, "child_names": ["ollama.exe", "ollama_llama_server.exe"]
+            + (["llama-server.exe"] if diagnostic else []),
             "counters": counters,
+            **({"supplemental": True} if diagnostic else {}),
             **({"mapping_binding": mapping_binding} if mapping_binding is not None else {}),
+            **({"stop_path": str(stop_path)} if owner is not None else {}),
         }))
         env = {name: os.environ[name] for name in ("SystemRoot", "WINDIR") if name in os.environ}
         if mapping_binding is not None:
@@ -82,6 +91,7 @@ def _start_sampler(monitor, config_path, sampler_path, sampler_sha256, instance,
         return SamplerProcess(
             [str(powershell), "-NoProfile", "-NonInteractive", "-File", str(sampler_path),
              "-ConfigPath", str(config_path)], monitor, env=env, cwd=system,
+            **({"ownership": {**owner, "stop_path": str(stop_path)}} if owner is not None else {}),
         )
     except (OSError, ValueError, KeyError):
         monitor.sampler_failed("sampler_preflight_failed")

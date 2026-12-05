@@ -148,6 +148,12 @@ All notable changes to the Zero-Cost A2A Customer Support System will be documen
 - Connected the isolated session to the authenticated control channel, tightened authorization binding, and added formal runtime evidence checks. Preserved the formal lock and fail-closed timeout handling. Live verification and independent authority provisioning remain pending.
 - Accepted Phase 5.5.2.3.4.2d for the protected Windows runtime and cross-account simulated worker with independent CPU, RAM, and GPU sampling. A sampler interruption stopped dispatch and subsequent permits. The offline regression passed 873 tests of 912 collected, with 39 service-dependent exclusions. Formal execution remains locked. See the [deployment acceptance record](benchmarks/README.md#phase-552342d-final-runtime-acceptance).
 
+### Phase 5.5.2.3.4.3 — Revised Acceptance
+
+- Accepted live normal-completion evidence for both Qwen3 candidates, with Authority-owned single-use authorization, native process attribution, continuous monitoring, and protected evidence.
+- Verified isolated original-exchange timeout drain, immutable timeout results, the 30-second limit, and denial of subsequent dispatch. The user approved closing this phase within that scope after zero-inference measurements could not resolve the active-inference timing uncertainty.
+- Completed offline regression with 1,003 passed, zero failed or skipped, and 39 service-dependent exclusions out of 1,042 collected. Live timeout drain remains unverified and inference process termination remains disabled. Formal readiness remains a separate Phase 5.5.2.3.4.4 decision. See the [closure record](benchmarks/README.md#phase-552343-revised-acceptance).
+
 ## [0.4.0] — Supervisor Architecture
 
 ### Added

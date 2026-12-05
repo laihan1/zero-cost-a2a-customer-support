@@ -199,7 +199,7 @@ function Get-ProcessSample {
 
 # The clock and wait callbacks keep the slot scheduler testable without counters.
 function Invoke-SamplingSchedule([double] $Anchor, [scriptblock] $Clock, [scriptblock] $Wait,
-                                 [scriptblock] $Capture, [scriptblock] $Miss) {
+                                 [scriptblock] $Capture, [scriptblock] $Miss, [scriptblock] $Supplement) {
     for ($slot = [long]0; ; $slot++) {
         $start = $Anchor + $slot
         $end = $start + 1
@@ -213,6 +213,15 @@ function Invoke-SamplingSchedule([double] $Anchor, [scriptblock] $Clock, [script
             continue
         }
         & $Capture $slot $end
+        if ($null -ne $Supplement) {
+            $midpoint = $start + 0.5
+            $now = & $Clock
+            while ($now -lt $midpoint) {
+                & $Wait ($midpoint - $now)
+                $now = & $Clock
+            }
+            if ($now -lt $end) { & $Supplement $slot $end }
+        }
     }
 }
 
@@ -235,6 +244,7 @@ function Invoke-ResourceSampler($Config, [scriptblock] $Clock = ${function:Get-M
     }
     $paths = Get-CounterPaths $Config
     $query = New-ResourceQuery
+    $supplementQuery = $null
     try {
         $handles = @{}
         foreach ($name in $paths.Keys) {
@@ -246,6 +256,40 @@ function Invoke-ResourceSampler($Config, [scriptblock] $Clock = ${function:Get-M
         }
         # Prime the persistent query before the first scheduled slot.
         $counterState = @{ Primed = ($query.Collect() -eq 0) }
+        $supplement = $null
+        if ($Config.PSObject.Properties['supplemental'] -and $Config.supplemental -eq $true) {
+            # A separate PDH query keeps the formal CPU counter interval intact.
+            $supplementQuery = New-ResourceQuery
+            $extra = @{}
+            foreach ($name in @('cpu_percent', 'available_ram', 'dedicated_vram')) {
+                $extra[$name] = $supplementQuery.Add($paths[$name])
+            }
+            $extraState = @{ Primed = ($supplementQuery.Collect() -eq 0) }
+            $supplement = {
+                param($Slot, $Deadline)
+                $started = & $Clock
+                if ($started -ge $Deadline) { return }
+                $status = $supplementQuery.Collect()
+                $values = @{}
+                if ($status -eq 0 -and $extraState.Primed) {
+                    $values.cpu_percent = $supplementQuery.Read($extra.cpu_percent)
+                    $values.available_ram = Convert-ByteCounter ($supplementQuery.Read($extra.available_ram))
+                    $values.dedicated_vram = Convert-ByteCounter ($supplementQuery.Read($extra.dedicated_vram))
+                }
+                $extraState.Primed = ($status -eq 0)
+                $acquired = & $Clock
+                if ($acquired -ge $Deadline) { return }
+                $payload = @{
+                    kind = 'diagnostic_supplement'; monitoring_id = $Config.monitoring_id
+                    adapter_id = $Config.adapter_id; slot = $Slot; values = $values
+                    counter_started_monotonic = $started; monotonic = $acquired
+                    utc = [DateTimeOffset]::UtcNow.ToString('o')
+                } | ConvertTo-Json -Compress
+                $sent = (& $Clock).ToString('R', [Globalization.CultureInfo]::InvariantCulture)
+                [Console]::WriteLine($payload.Substring(0, $payload.Length - 1) +
+                    ',"serialization_finished_monotonic":' + $sent + '}')
+            }
+        }
         $miss = {
             param($Slot, $Reason, $Observed)
             $diagnostic = @{
@@ -315,8 +359,9 @@ function Invoke-ResourceSampler($Config, [scriptblock] $Clock = ${function:Get-M
             # Append the serialization end time without serializing the payload twice.
             [Console]::WriteLine($payload.Substring(0, $payload.Length - 1) +
                 ',"serialization_finished_monotonic":' + $serialized + '}')
-        } $miss
+        } $miss $supplement
     } finally {
+        if ($null -ne $supplementQuery) { $supplementQuery.Dispose() }
         $query.Dispose()
     }
 }
@@ -324,6 +369,20 @@ function Invoke-ResourceSampler($Config, [scriptblock] $Clock = ${function:Get-M
 if ($MyInvocation.InvocationName -ne '.') {
     if (-not $ConfigPath) { throw 'ConfigPath is required.' }
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    Invoke-ResourceSampler (Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+    $ownedConfig = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($ownedConfig.PSObject.Properties['stop_path']) {
+        try {
+            Invoke-ResourceSampler $ownedConfig -Clock {
+                if ([IO.File]::Exists($ownedConfig.stop_path)) {
+                    throw 'Authority-owned sampler stop requested'
+                }
+                Get-MonotonicSeconds
+            }
+        } catch {
+            if ($_.Exception.Message -ne 'Authority-owned sampler stop requested') { throw }
+        }
+    } else {
+        Invoke-ResourceSampler $ownedConfig
+    }
 }
 

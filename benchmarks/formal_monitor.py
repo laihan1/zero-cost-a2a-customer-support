@@ -2,13 +2,18 @@
 
 import json
 import math
+import os
 import subprocess
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from statistics import mean, median
 from threading import Event, RLock, Thread
 from time import monotonic
+
+from benchmarks.formal_attempt_store import ClaimError, publish, sha256
+from benchmarks.formal_windows_runner import WindowsRunner
 
 
 GIB = 2**30
@@ -470,24 +475,38 @@ def _unique_fields(pairs):
 class SamplerProcess:
     """Own one sampler. The pipe reader and watchdog run independently."""
 
-    def __init__(self, argv, monitor, *, env=None, cwd=None, cleanup_timeout=1.0):
+    def __init__(self, argv, monitor, *, env=None, cwd=None, cleanup_timeout=1.0, ownership=None):
         if not _number(cleanup_timeout) or cleanup_timeout == 0:
             raise ValueError("Invalid sampler cleanup timeout.")
         self._monitor = monitor
         self._timeout = cleanup_timeout
         self._closing = Event()
+        self.ownership = ownership
+        self.identity = None
+        self.cleanup = None
         self._process = subprocess.Popen(
             argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, close_fds=True,
         )
+        if ownership is not None:
+            try:
+                self._native = WindowsRunner.from_spawned_process(self._process, argv[0])
+                self.identity = self._native.observe()
+                if self.identity["parent_pid"] != os.getpid():
+                    raise ClaimError("Sampler does not belong to the Authority process.")
+            except (OSError, ValueError, AttributeError):
+                self.identity = None
+                monitor.sampler_failed("sampler_start_identity_unverified")
         self._reader = Thread(target=self._read, name="formal-sample-reader", daemon=True)
         self._watchdog = Thread(target=self._watch, name="formal-sample-watchdog", daemon=True)
         try:
             self._reader.start()
             self._watchdog.start()
         except BaseException:
-            self.close()
-            raise
+            if ownership is None:
+                self.close()
+                raise
+            monitor.sampler_failed("sampler_worker_start_failed")
 
     @property
     def returncode(self):
@@ -540,6 +559,8 @@ class SamplerProcess:
             error.add_note(f"Sampler cleanup failed: {type(cleanup_error).__name__}")
 
     def close(self):
+        if self.ownership is not None:
+            raise ClaimError("Authority sampler cleanup requires a protected snapshot.")
         self._closing.set()
         try:
             if self._process.poll() is None:
@@ -550,12 +571,65 @@ class SamplerProcess:
                     self._process.kill()
                     self._process.wait(timeout=self._timeout)
         finally:
-            for worker in (self._reader, self._watchdog):
-                if worker.ident is not None:
-                    worker.join(self._timeout)
-            if self._reader.ident is None:
-                self._process.stdout.close()
-            if self._reader.is_alive() or self._watchdog.is_alive():
-                self._monitor.sampler_failed("sampler_cleanup_incomplete")
-                raise TimeoutError("Sampler workers did not exit before cleanup deadline.")
+            self._join_workers()
+
+    def _join_workers(self):
+        for worker in (self._reader, self._watchdog):
+            if worker.ident is not None:
+                worker.join(self._timeout)
+        if self._reader.ident is None:
+            self._process.stdout.close()
+        if self._reader.is_alive() or self._watchdog.is_alive():
+            self._monitor.sampler_failed("sampler_cleanup_incomplete")
+            raise TimeoutError("Sampler workers did not exit before cleanup deadline.")
+
+    def close_owned(self, ownership, snapshot_path, snapshot_sha256):
+        """Clean up only the original Authority child after sealed monitoring evidence."""
+        if self.cleanup is not None:
+            raise ClaimError("Sampler cleanup was already attempted.")
+        self._closing.set()
+        record = self.cleanup = {
+            "started_utc": datetime.now(UTC).isoformat(), "identity": deepcopy(self.identity),
+            "owner": deepcopy(self.ownership), "reason": "authority_collection_ended",
+            "outcome": "unverified", "exit_code": None, "forced": False,
+        }
+        try:
+            if self.ownership is None or self.ownership != ownership or self.identity is None:
+                raise ClaimError("Sampler ownership is unverified.")
+            snapshot_verified = snapshot_path is not None and sha256(Path(snapshot_path).read_bytes()) == snapshot_sha256
+            code = self._native.poll()
+            if code is not None:
+                record.update(outcome="unexpected_exit", exit_code=code)
+                raise ClaimError("Sampler exited before Authority cleanup.")
+            self._verify_owned_identity()
+            publish(Path(self.ownership["stop_path"]), b"stop\n")
+            record["stop_requested_utc"] = datetime.now(UTC).isoformat()
+            try:
+                code = self._native.wait(self._timeout)
+            except subprocess.TimeoutExpired:
+                if not snapshot_verified:
+                    raise ClaimError("Forced cleanup requires a protected monitoring snapshot.") from None
+                self._verify_owned_identity()
+                record.update(reason="cooperative_exit_timed_out", forced=True,
+                              force_requested_utc=datetime.now(UTC).isoformat())
+                self._native.terminate()
+                code = self._native.wait(self._timeout)
+            record["exit_code"] = code
+            if code != (1 if record["forced"] else 0):
+                record["outcome"] = "unexpected_exit"
+                raise ClaimError("Sampler exit status does not match the cleanup operation.")
+            record["outcome"] = "forced_exit" if record["forced"] else "normal_exit"
+            if not snapshot_verified:
+                raise ClaimError("Protected monitoring snapshot is unverified.")
+        except Exception as error:
+            record["error"] = type(error).__name__
+            self._monitor.sampler_failed("sampler_cleanup_failed")
+            raise
+        finally:
+            record["finished_utc"] = datetime.now(UTC).isoformat()
+            self._join_workers()
+
+    def _verify_owned_identity(self):
+        if self._native.observe() != self.identity or self.identity["parent_pid"] != os.getpid():
+            raise ClaimError("Sampler native identity changed before cleanup.")
 

@@ -673,4 +673,36 @@ Protected observation `m-ee05228ce9fe447fb328b38ee80a0a08` contains six consecut
 
 The protocol, dataset, calibration, GPU mapping proposal, supplement and approval fingerprints all match. With `LLM_ENABLED=false`, Pytest collected 912 tests. The offline run passed 873 tests with zero failures, errors or skips and excluded 39 service-dependent tests. No inference or formal benchmark requests were made. All 818 formal requests and all diagnostic inferences remain unauthorized. The formal CLI remains locked and the diagnostic ceiling is 199 cases.
 
-Before live preflight and formal execution, recheck calibration and GPU mapping applicability, verify actual inference child attribution, backend and GPU offload, and confirm request-specific Ollama drain within 30 seconds. Verify independent execution authorization and evidence review, obtain an approved execution commit, and obtain separate explicit authorization before unlocking or executing the benchmark.
+This isolated acceptance left live preflight and formal execution open. The Phase 5.5.2.3.4.3 record below records the subsequent preflight acceptance scope. Formal execution still requires an independent readiness decision, an approved execution commit, separate execution authorization, and post-execution evidence review.
+
+### Phase 5.5.2.3.4.3 Revised Acceptance
+
+**COMPLETE — REVISED ACCEPTANCE SCOPE; LIVE TIMEOUT DRAIN NOT VERIFIED.**
+
+On 2026-12-05, the user explicitly removed successful live Ollama timeout drain from the additional Phase .3 closure criteria. Both live model normal completions and isolated drain safety controls were verified. The latest live drain diagnostic completed normally before its diagnostic deadline. Follow-up zero-inference measurements characterized partial attribution and idle metadata latency, with active-inference timing still unknown. The six frozen fingerprints and Formal Comparison Protocol v1.0 remain unchanged.
+
+| Revised criterion | Verified evidence |
+| --- | --- |
+| 4B live normal completion | `live-model-diagnostics-79e5432376234749ba6746b6a62e59d6`, result SHA-256 `87a86b036e957e4a8b17f46afeabecda39507b28313eca94c78fad96e2fd35e6`. HTTP 200, `done=true`, `done_reason=stop`, intent `order`, cold latency 5.564958 s. |
+| 8B live normal completion | `live-model-diagnostics-d3935e48d7094f098fe9b4ba1e74578f`, result SHA-256 `ee46926c20ebc74eab4467bab22442a0dbe272d61c2b4d2c804c7a078ca0ee23`. HTTP 200, `done=true`, `done_reason=stop`, intent `order`, cold latency 6.559841 s. |
+| Independent Authority and single-use grants | Each of the six dispatched diagnostics reconciled to one consumed chat grant and one consumed monitoring grant. The 8B grant binds the protected 4B predecessor. The earlier blocked 8B chat grant remains revoked and unconsumed. |
+| Protected runtime and Runner ACL | `acl-runtime-3f3ec410484f4a3db6c1bf511538acd9`. Authority and non-admin Runner inventories matched on 258 inputs and 50 native modules. All 293 snapshots and 10 affected deployment hashes were checked. |
+| Process attribution and continuous monitoring | Both accepted live seals bind listener and runner native identity, ROCm HIP, 37/37 GPU offload and actual context 2048. The 4B seal has 8 valid formal slots and 7 of 8 eligible supplements. The 8B seal has 9 valid formal slots and 9 eligible supplements. Completion-boundary ages were approximately 0.395323 s and 0.454064 s. Both Authority samplers exited normally with native code 0. |
+| Original upstream drain in isolation | The Windows loopback fixture retained the original exchange after the caller deadline and verified the terminal response and native fixture runner. The drain seal SHA-256 is `c96e92aa48f99a9da151037104df782d5f047e606dadc3a0a6c4cc79da5945ca`. |
+| Timeout result preservation | The same fixture retained a separate `client_timeout` record after confirming drain and produced no successful classification seal. |
+| Subsequent dispatch denial | The fixture ledger retained the session dispatch stop. A subsequent grant remained unconsumed and could not authorize a replacement dispatch. |
+| 30-second deadline enforcement | Offline boundary cases accept verification at exactly 30 seconds and reject late response or late verification. |
+| Fail-closed behavior | Offline cases reject incomplete or malformed responses, replacement request identifiers, ambiguous attribution, connection loss and monitoring interruption. Unconfirmed drain retains `server_drain_unconfirmed`. |
+| Full offline regression and documentation review | 1,042 collected, 1,003 passed, zero failed, zero skipped, and 39 service-dependent exclusions. The run used `LLM_ENABLED=false` and excluded only the five service-dependent files listed above. |
+
+The six retained actual diagnostic sessions were independently reconciled with their Authority ledgers and available evidence. The three earlier 4B attempts retained their completion rejection, generation-limit rejection and monitoring freshness rejection. The two accepted normal-completion records are identified above. The sixth session, `live-model-diagnostics-4d6657f7e490465c98b77c9b4315f21a`, completed normally in 4.429335 s before the early deadline. Its result SHA-256 is `e8d95ee67ec0b978876bd485a97cb75d2bd8be47b5183d293c473b0ce142f6a3`. It remains a normal completion and provides no live timeout drain acceptance.
+
+#### Residual risks and mandatory stop
+
+- Live diagnostic-induced timeout drain is **NOT LIVE-VERIFIED**.
+- Naturally occurring 15-second production timeout drain is **NOT LIVE-VERIFIED**.
+- Active-inference `/api/ps` timing is unverified. The zero-inference measurement measured idle metadata and partial attribution. See protected record `trigger-feasibility-cb3aefd639604fb788962bf320effbc3`.
+- Actual inference process termination remains disabled. Isolated fixture success establishes the tested isolation behavior only. Live Ollama drain success remains unverified.
+- When request-specific drain cannot be independently confirmed within 30 seconds during future execution, enforce `server_drain_unconfirmed`, stop the affected attempt, preserve available evidence, and deny subsequent dispatch or warm-up. The scope adjustment applies to Phase .3 closure only.
+
+Phase 5.5.2.3.4.4 must independently assess formal execution eligibility and these residual risks. The formal CLI remains hard-locked, the diagnostic ceiling remains 199, and all 818 formal requests remain unauthorized. Any additional diagnostic or formal execution requires separate explicit authorization.

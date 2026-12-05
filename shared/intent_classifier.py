@@ -34,19 +34,17 @@ def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]
     return result
 
 
-async def classify_intent(user_message: str) -> str:
-    """Classify one customer message using standalone local inference."""
+def intent_messages(user_message: str) -> list[dict[str, str]]:
+    """Construct the validated messages shared by classification and diagnostics."""
     validate_customer_message(user_message)
+    return [
+        {"role": "system", "content": _SYSTEM_PROMPT},
+        {"role": "user", "content": user_message},
+    ]
 
-    content = await chat(
-        [
-            {"role": "system", "content": _SYSTEM_PROMPT},
-            {"role": "user", "content": user_message},
-        ],
-        response_format=INTENT_SCHEMA,
-        require_complete=True,
-    )
 
+def parse_intent(content: str) -> str:
+    """Validate the complete model output against the intent contract."""
     try:
         result = json.loads(content, object_pairs_hook=_reject_duplicate_keys)
     except (ValueError, RecursionError):
@@ -59,3 +57,9 @@ async def classify_intent(user_message: str) -> str:
     if not isinstance(intent, str) or intent not in _SUPPORTED_INTENTS:
         raise LLMResponseError("Generated intent is unsupported.")
     return intent
+
+
+async def classify_intent(user_message: str) -> str:
+    """Classify one customer message using standalone local inference."""
+    content = await chat(intent_messages(user_message), response_format=INTENT_SCHEMA, require_complete=True)
+    return parse_intent(content)

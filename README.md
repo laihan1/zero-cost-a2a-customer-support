@@ -18,7 +18,7 @@ The Supervisor routes requests using either deterministic keywords or the local 
 
 ## Current Development Status
 
-Phase 5.5.2.3.4.2d has isolated deployment acceptance for the Windows cross-account simulated worker and independent monitoring with real CPU, RAM, and GPU counters. The offline regression passed 873 tests of 912 collected, with 39 service-dependent exclusions. Formal execution remains disabled and the Full Dataset Benchmark is pending. See the [deployment acceptance record](benchmarks/README.md#phase-552342d-final-runtime-acceptance).
+Phase 5.5.2.3.4.3 is **COMPLETE — REVISED ACCEPTANCE SCOPE; LIVE TIMEOUT DRAIN NOT VERIFIED**. Both Qwen3 candidates have accepted live normal-completion evidence. Isolated fixtures verified original-exchange drain and the fail-closed controls. The offline regression passed 1,003 tests of 1,042 collected, with 39 service-dependent exclusions. Formal execution remains locked and requires a separate Phase 5.5.2.3.4.4 readiness decision. See the [closure record and residual risks](benchmarks/README.md#phase-552343-revised-acceptance).
 
 Phases 1–4 are complete. Phase 4 was published via Git tag `v0.4.0` at commit `cf17927`.
 

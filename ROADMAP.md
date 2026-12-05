@@ -218,7 +218,8 @@ Phase 5.5.2 and Phase 5.5.2.3 remain incomplete. Formal full-dataset LLM evaluat
     - 5.5.2.3.4.2 — Preflight implementation pending offline acceptance. Live evidence, independent authority provisioning, and separate execution approval remain pending.
     - [x] 5.5.2.3.4.2c — Windows trust boundary accepted for infrastructure and disposable probes.
     - [x] 5.5.2.3.4.2d — Protected Windows runtime, cross-account simulated worker, approved mapping and continuous independent monitoring accepted within the isolated scope. See the [deployment acceptance record](benchmarks/README.md#phase-552342d-final-runtime-acceptance).
-    - [ ] 5.5.2.3.4.3 — Live preflight verification. Pending the applicability, process attribution, backend, GPU offload, drain and authorization checks below.
+    - [x] 5.5.2.3.4.3 — COMPLETE — REVISED ACCEPTANCE SCOPE; LIVE TIMEOUT DRAIN NOT VERIFIED. Both models' normal completion and isolated upstream drain safeguards were verified. See the [closure record](benchmarks/README.md#phase-552343-revised-acceptance).
+    - [ ] 5.5.2.3.4.4 — Readiness acceptance. Independently assess formal execution eligibility and the outstanding live timeout drain risk.
   - [ ] 5.5.2.3.5 — Results Analysis and Acceptance. Pending.
 
 Prerequisites before formal full-dataset LLM evaluation:
@@ -227,7 +228,7 @@ Prerequisites before formal full-dataset LLM evaluation:
 - [x] Obtain approval and complete live technical verification of server, model identities, GPU offload, cold and warm inference, and scorer compatibility for both candidates.
 - [x] Obtain separate approval and download the exact `qwen3:8b-q4_K_M` tag.
 - [x] Approve and freeze [Formal Comparison Protocol v1.0](benchmarks/FORMAL_COMPARISON_PROTOCOL.md) for the keyword baseline, both approved Qwen3 candidates, and Dataset v1.
-- [ ] Confirm calibration applicability, actual inference child attribution, backend and GPU offload, and request-specific Ollama drain under the execution conditions. Stop if drain remains unconfirmed at the 30-second limit.
+- [ ] Revalidate calibration and GPU mapping applicability, actual inference child attribution, backend and GPU offload against the proposed formal execution environment. Independently assess the unverified live drain behavior in Phase 5.5.2.3.4.4. During execution, stop with `server_drain_unconfirmed` if request-specific drain remains unconfirmed at the 30-second limit. Preserve the affected attempt and deny subsequent dispatch and warm-up.
 - [ ] Verify independent execution authorization and post-execution evidence verification, approve the execution commit, and obtain separate explicit approval to unlock and execute full-dataset LLM runs.
 
 Formal execution remains disabled. The diagnostic LLM CLI limit remains 199 cases. Formal accuracy and comparison results are unavailable. Cross-process resumption of a whole formal session remains unverified.

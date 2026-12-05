@@ -20,9 +20,13 @@ from test_formal_attempt_store import CHILD, SERVER, context_for, grant_for
 class SimulatedSampler:
     pid = 251
     returncode = None
+    identity = {"pid": 251}
+    cleanup = None
 
-    def close(self):
+    def close_owned(self, owner, snapshot, digest):
+        assert sha256(snapshot.read_bytes()) == digest
         self.returncode = 1
+        self.cleanup = {"exit_code": 1, "outcome": "forced_exit"}
 
 
 @pytest.fixture
@@ -149,6 +153,14 @@ def test_simulated_seal_cannot_satisfy_formal_continuity_review(collection):
     monitor, _, _, options, _, _, _ = collection
     with monitor.collect(**options):
         pass
+    root = options["ledger"].path.parent
+    import json
+    final = json.loads((root / monitor.evidence["path"]).read_bytes())
+    snapshot = final["pre_cleanup"]
+    saved = (root / snapshot["path"]).read_bytes()
+    assert sha256(saved) == snapshot["sha256"]
+    assert json.loads(saved)["sampler_identity"]["pid"] == final["sampler_pid"]
+    assert final["sampler_cleanup"]["exit_code"] == final["sampler_exit_code"]
     ledger = options["ledger"]
     review = replace(options["request"], kind="monitoring_continuity",
                      artifacts=(("formal/monitoring.json", "a" * 64),))
@@ -157,6 +169,7 @@ def test_simulated_seal_cannot_satisfy_formal_continuity_review(collection):
     assert not ledger.verify_review(review)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows native sampler ownership")
 def test_sampler_pipe_interruption_latches_using_owned_process(collection, monkeypatch, tmp_path):
     monitor, peer, _, options, _, _, _ = collection
     release = tmp_path / "release"
@@ -169,12 +182,14 @@ def test_sampler_pipe_interruption_latches_using_owned_process(collection, monke
     spawned = []
 
     def launch(*args, **kwargs):
-        sampler = SamplerProcess(argv, monitor)
+        sampler = SamplerProcess(argv, monitor, ownership={
+            **kwargs["owner"], "stop_path": str(options["config_path"].with_suffix(".stop")),
+        })
         spawned.append(sampler)
         return sampler
 
     monkeypatch.setattr(admission, "_start_sampler", launch)
-    with monitor.collect(**options):
+    with pytest.raises(ClaimError, match="exited before"), monitor.collect(**options):
         deadline = monotonic() + 5
         while not monitor.state().permits_allowed and monotonic() < deadline:
             sleep(.01)
