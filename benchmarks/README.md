@@ -705,13 +705,13 @@ The six retained actual diagnostic sessions were independently reconciled with t
 - Actual inference process termination remains disabled. Isolated fixture success establishes the tested isolation behavior only. Live Ollama drain success remains unverified.
 - When request-specific drain cannot be independently confirmed within 30 seconds during future execution, enforce `server_drain_unconfirmed`, stop the affected attempt, preserve available evidence, and deny subsequent dispatch or warm-up. The scope adjustment applies to Phase .3 closure only.
 
-Phase 5.5.2.3.4.4 must independently assess formal execution eligibility and these residual risks. The formal CLI remains hard-locked, the diagnostic ceiling remains 199, and all 818 formal requests remain unauthorized. Any additional diagnostic or formal execution requires separate explicit authorization.
+Phase 5.5.2.3.4.4 assessed these residual risks in the [readiness acceptance record](#phase-552344-formal-benchmark-readiness-acceptance). The formal CLI remains hard-locked, the diagnostic ceiling remains 199, and all 818 formal requests remain unauthorized. Any additional diagnostic or formal execution requires separate explicit authorization.
 
 ### Phase 5.5.2.3.4.1 Protected Execution Integration
 
 The protected session coordinates the frozen sequence and uses the existing Authority ledger, sampler, Runner transport, scorer and independent archive review. The Authority operator supplies native preflight, residency, backend and monitoring observations and handles separately authorized model management. The session owns probe inference and the formal worker owns case inference. The public CLI remains locked.
 
-Final offline verification collected 1,060 tests and passed all 1,021 tests in scope, with 39 service-dependent exclusions and zero failures or skips. This acceptance covers the production Authority monitoring code under zero-inference tests.
+The final offline baseline for the validated implementation is 1,067 collected, 1,028 passed, and 39 service-dependent exclusions, with zero failures or skips. It includes the production Authority monitoring and Runner Git preflight fixes.
 
 The attempt journal commits dispatch before the permission reply. A lost reply leaves a potentially dispatched request and stops progression. Without approved request-specific completion evidence, the coordinator stops with server_drain_unconfirmed inside the 30-second ceiling. Live timeout drain and process termination remain outside this acceptance.
 
@@ -721,7 +721,7 @@ The approved runtime must bind `ollama_executable`, `inference_executable`, thei
 
 ### Phase 5.5.2.3.4.2 Synthetic Cross-Account Deployment Check
 
-ACL evidence `acl-runtime-4436ede9e62d4c7eab949794a481da33` and the corresponding synthetic deployment exercise were accepted for the audited candidate. The exercise completed 1,000 classifications and exactly 818 mock calls, with four native Runner exits at code 0 and no formal recommendation. The committed protected deployment requires fresh ACL, cross-account and production sampler revalidation. Formal readiness remains blocked pending that review, an approved execution commit and explicit authorization for the 818 formal requests.
+ACL evidence `acl-runtime-4436ede9e62d4c7eab949794a481da33` and the corresponding synthetic deployment exercise were accepted for the earlier candidate. The [readiness acceptance record](#phase-552344-formal-benchmark-readiness-acceptance) records revalidation of the committed protected deployment.
 
 After approval, run from the reviewed repository root as the Authority. Use a fresh staged copy and preserve the historical runtime. The local Runner password is entered only at the prompts. The fixture uses a disposable Authority ledger and copies the synthetic evidence to distinct raw and protected directories.
 
@@ -793,3 +793,20 @@ Get-FileHash -LiteralPath $git, "$stage\python.exe", "$stage\authority.sid",
 ```
 
 Recheck the Git executable, its loaded dependencies and the staged checkout with both accounts. Bind their reviewed fingerprints and the sampler's protected copy to the run approval. Recheck the sampler's native child observations, fail-closed dispatch, protected handoff and synthetic evidence rejection on the changed deployment with zero inference. Separately confirm a current approved mapping and the exact 818-request scope before formal execution.
+
+### Phase 5.5.2.3.4.4 Formal Benchmark Readiness Acceptance
+
+**ACCEPTED — READY for independent execution approval. Formal execution is NOT APPROVED. Authorization remains 0/818.** The validated implementation commit is `b1775b2cc5284aeac0536deb84250d6e2db13b3d` on `feature/phase-5-local-llm`. The subsequent documentation-only commit records this acceptance. Any execution approval must identify the exact clean revision to deploy.
+
+| Batch | Accepted evidence | Result |
+| --- | --- | --- |
+| 1. Protected checkout | `phase-4-2-8557e4a58e0b41809669157330c53cf2` | Clean detached checkout at the validated commit. All six frozen fingerprints, the locked fixture hash and reviewed Git and Python dependency hashes matched. |
+| 2. Effective ACLs | `acl-runtime-35e2c264b643429ebd3db2cee7755e55`, `runner-git-acl-a7cda37625334679bc773ba35865155f` | Authority and non-administrator Runner matched on 262 inputs and 50 native modules. All 297 ACL snapshots and 293 file hashes matched. Effective Runner write restrictions passed on 251 paths. |
+| 3. Production Runner Git preflight | `runner-preflight-6dce4f74f8474321880b14231a2de259` | The protected production worker verified the clean checkout and sent an authenticated hello. The Authority refused the handshake as planned. Native exit was 2, with zero dispatch permits, no ledger use and no benchmark publication. |
+| 4. Zero-inference cross-account verification | `phase-4-2-757d8caee41c4307bbf449bd5b5f5237` | The fixture completed 1,000 classifications and 818 mock requests in the frozen schedule. All four native Runner exits were 0. The journal preserved single-in-flight ordering. All 77 sealed files matched the raw evidence. Comparison returned `isolated_offline` with no formal recommendation, and the formal verifier rejected relabeled synthetic evidence. |
+
+The production Authority monitoring batch passed 23 tests with synthetic observations. These covered child identity binding, baselines, monitoring admission and fail-closed dispatch. The cross-account schedule used the deployed synthetic worker. Revalidation issued zero real Ollama requests and used zero real authorizations. Historical diagnostic inference remains 6/199, and the public formal CLI remains locked.
+
+Phase 5.5.2.3.4.3 retains its revised scope. Live diagnostic-induced timeout drain, natural 15-second timeout drain and active-inference `/api/ps` timing remain unverified. Actual inference process termination remains disabled. If a specific request's drain cannot be confirmed within 30 seconds, latch `server_drain_unconfirmed`, preserve the affected evidence, and deny subsequent dispatch and warm-up.
+
+Before formal execution, independently approve the exact execution commit and verify a clean protected deployment, current calibration and valid GPU mapping. Check the mapping's expiry, boot, hardware, driver and counter identity. Obtain separate renewal approval if required. Confirm native inference child attribution, ROCm HIP, 37/37 offload and context 2048 before the first formal case. Explicitly authorize all 818 requests before using a formal execution grant.
