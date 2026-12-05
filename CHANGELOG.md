@@ -4,6 +4,12 @@ All notable changes to the Zero-Cost A2A Customer Support System will be documen
 
 ## [Unreleased]
 
+### Phase 5.5.2.3.4.1 — Protected Execution Integration
+
+- Connected the Authority-owned schedule, protected attempt journal, private Runner, independent sampler, and formal evidence index. Dispatch is recorded before handoff and unresolved requests stop progression.
+- Accepted the audited candidate's cross-account synthetic exercise with 1,000 classifications and 818 mock calls. The final production-monitoring offline suite passed 1,021 tests with 39 service-dependent exclusions.
+- Pinned the frozen protocol to LF and the hash-locked synthetic worker to CRLF. The committed protected deployment still requires revalidation, separate execution-commit approval, and explicit authorization for all 818 formal inference requests.
+
 ### Phase 5.1 — Local LLM Environment Setup
 
 - Completed standalone setup with Ollama 0.40.18 and `qwen3:4b` (2.5 GB download).

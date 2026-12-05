@@ -24,4 +24,3 @@ while (-not [IO.File]::Exists($release)) {
 if ($LASTEXITCODE -ne 0) { exit 91 }
 & "$runtime\python.exe" -I -B "$runtime\verify_runtime.py" "$root\raw\$Id-runner.json" runner
 exit $LASTEXITCODE
-

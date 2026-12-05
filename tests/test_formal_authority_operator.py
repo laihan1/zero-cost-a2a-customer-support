@@ -296,4 +296,3 @@ def test_formal_slot_fails_before_runner_on_native_fault(native_slot, monkeypatc
     with pytest.raises(ClaimError):
         session._run_llm_slot(operator, ctx, grant, before, "fixture")
     assert session.blocked or not session.active["monitor"].state().permits_allowed
-

@@ -215,7 +215,8 @@ Phase 5.5.2 and Phase 5.5.2.3 remain incomplete. Formal full-dataset LLM evaluat
   - [x] 5.5.2.3.2 — Live LLM Runner Verification. Technically accepted for both candidates. See the [live verification record](benchmarks/README.md#phase-55232-live-llm-runner-verification).
   - [x] 5.5.2.3.3 — Model Comparison Protocol. Checkpoints A–E accepted offline, with 831 tests passed, 870 collected, and 39 service-dependent exclusions. Includes final evidence integration and cross-slot warm-up ordering. See the [offline acceptance record](benchmarks/README.md#phase-55233-formal-comparison-protocol).
   - [ ] 5.5.2.3.4 — Full Dataset Benchmark. Pending.
-    - 5.5.2.3.4.2 — Preflight implementation pending offline acceptance. Live evidence, independent authority provisioning, and separate execution approval remain pending.
+    - [x] 5.5.2.3.4.1 — Protected execution integration and production monitoring accepted for the offline scope.
+    - [x] 5.5.2.3.4.2 — ACL and zero-inference cross-account verification accepted for the audited candidate. Revalidate the committed deployment before formal execution.
     - [x] 5.5.2.3.4.2c — Windows trust boundary accepted for infrastructure and disposable probes.
     - [x] 5.5.2.3.4.2d — Protected Windows runtime, cross-account simulated worker, approved mapping and continuous independent monitoring accepted within the isolated scope. See the [deployment acceptance record](benchmarks/README.md#phase-552342d-final-runtime-acceptance).
     - [x] 5.5.2.3.4.3 — COMPLETE — REVISED ACCEPTANCE SCOPE; LIVE TIMEOUT DRAIN NOT VERIFIED. Both models' normal completion and isolated upstream drain safeguards were verified. See the [closure record](benchmarks/README.md#phase-552343-revised-acceptance).

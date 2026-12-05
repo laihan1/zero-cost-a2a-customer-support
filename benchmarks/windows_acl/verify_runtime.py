@@ -62,4 +62,3 @@ if runner:
                 deny(parent, right)
 with Path(sys.argv[1]).open("x", encoding="utf-8") as file:
     json.dump({"runner_checked": runner, "input": sorted(map(str, inputs)), "dll": sorted(map(str, dlls))}, file)
-

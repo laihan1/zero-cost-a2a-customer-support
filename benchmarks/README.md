@@ -706,3 +706,90 @@ The six retained actual diagnostic sessions were independently reconciled with t
 - When request-specific drain cannot be independently confirmed within 30 seconds during future execution, enforce `server_drain_unconfirmed`, stop the affected attempt, preserve available evidence, and deny subsequent dispatch or warm-up. The scope adjustment applies to Phase .3 closure only.
 
 Phase 5.5.2.3.4.4 must independently assess formal execution eligibility and these residual risks. The formal CLI remains hard-locked, the diagnostic ceiling remains 199, and all 818 formal requests remain unauthorized. Any additional diagnostic or formal execution requires separate explicit authorization.
+
+### Phase 5.5.2.3.4.1 Protected Execution Integration
+
+The protected session coordinates the frozen sequence and uses the existing Authority ledger, sampler, Runner transport, scorer and independent archive review. The Authority operator supplies native preflight, residency, backend and monitoring observations and handles separately authorized model management. The session owns probe inference and the formal worker owns case inference. The public CLI remains locked.
+
+Final offline verification collected 1,060 tests and passed all 1,021 tests in scope, with 39 service-dependent exclusions and zero failures or skips. This acceptance covers the production Authority monitoring code under zero-inference tests.
+
+The attempt journal commits dispatch before the permission reply. A lost reply leaves a potentially dispatched request and stops progression. Without approved request-specific completion evidence, the coordinator stops with server_drain_unconfirmed inside the 30-second ceiling. Live timeout drain and process termination remain outside this acceptance.
+
+The formal session builds an `AuthorityOperator` from its approved service settings. It checks the listener and resident model using GET-only metadata, binds the startup log to the native child PID, parent, creation time and approved executable, and admits the real sampler before applying unloaded and resident baselines. The formal sampler checks both CIM and native process image paths before publishing child memory. The watchdog rechecks mapping and process identity. Unavailable or stale observations stop progression. The Authority still supplies the per-attempt grant and explicit model preparation callback, and an independent current mapping observation. The operator issues no grants and sends no model control requests.
+
+The approved runtime must bind `ollama_executable`, `inference_executable`, their `_sha256` fields, `ollama_log`, `ollama_cli`, `sampler_path`, `sampler_sha256`, and `adapter_luid` in its service settings. The preparation callback is invoked only at an authorized unloaded boundary. It must confirm no prior request is outstanding and provide a separately authorized model transition where one is necessary. The session itself supplies probe text and records the dispatch and outcome. Do not supply live preparation or issue real grants during verification.
+
+### Phase 5.5.2.3.4.2 Synthetic Cross-Account Deployment Check
+
+ACL evidence `acl-runtime-4436ede9e62d4c7eab949794a481da33` and the corresponding synthetic deployment exercise were accepted for the audited candidate. The exercise completed 1,000 classifications and exactly 818 mock calls, with four native Runner exits at code 0 and no formal recommendation. The committed protected deployment requires fresh ACL, cross-account and production sampler revalidation. Formal readiness remains blocked pending that review, an approved execution commit and explicit authorization for the 818 formal requests.
+
+After approval, run from the reviewed repository root as the Authority. Use a fresh staged copy and preserve the historical runtime. The local Runner password is entered only at the prompts. The fixture uses a disposable Authority ledger and copies the synthetic evidence to distinct raw and protected directories.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$source = 'C:\A2A-Benchmark\trusted\offline-2d-supplement'
+$stage = Join-Path (Split-Path $source) ('phase-4-2-' + [guid]::NewGuid().ToString('N'))
+Copy-Item -LiteralPath $source -Destination $stage -Recurse
+$files = @(git ls-files -- benchmarks) + @(git ls-files --others --exclude-standard -- benchmarks)
+foreach ($file in $files) {
+    if ($file -notlike 'benchmarks/windows_acl/*' -and $file -match '\.(py|ps1|json|md)$') {
+        Copy-Item -LiteralPath $file -Destination (Join-Path "$stage\app" $file)
+    }
+}
+Copy-Item -LiteralPath 'benchmarks\windows_acl\verify-runtime-acl.ps1',
+    'benchmarks\windows_acl\verify-runtime-runner.ps1', 'benchmarks\windows_acl\verify_runtime.py' -Destination $stage
+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value |
+    Set-Content -LiteralPath "$stage\authority.sid" -Encoding ascii
+& "$stage\verify-runtime-acl.ps1"
+Get-Acl -LiteralPath $stage, "$stage\authority.sid", "$stage\app\benchmarks\formal_fixture_worker.py"
+Get-FileHash -LiteralPath "$stage\authority.sid", "$stage\app\benchmarks\formal_fixture_worker.py"
+
+$env:A2A_VERIFY_CROSS_ACCOUNT = '1'
+$env:A2A_SYNTHETIC_RUNTIME = $stage
+$env:LLM_ENABLED = 'false'
+try {
+    & .\.venv\Scripts\python.exe -B -m pytest -s -q -p no:cacheprovider tests/test_formal_session.py::test_complete_isolated_session
+    if ($LASTEXITCODE -ne 0) { throw 'Synthetic cross-account verification failed.' }
+} finally {
+    Remove-Item Env:A2A_VERIFY_CROSS_ACCOUNT, Env:A2A_SYNTHETIC_RUNTIME
+}
+```
+
+Review the two-account ACL inventory, 818 synthetic calls, four authenticated native zero-exit Runner records, isolated recommendation status, and formal archive rejection after relabeling. Retain the scratch evidence for review. The staged account must be able to query the Authority's native TCP peer token. A failure stops the fixture before inference. This exercise does not approve an execution commit, authorize formal inference or revalidate the current GPU mapping.
+
+#### Protected checkout preparation after commit approval
+
+Use a fresh candidate directory. Run the following from the repository as the Authority only after the exact execution commit has been approved. The commands copy already installed dependencies, create a clean local checkout, and rerun the Windows ACL check. They leave the historical deployment and evidence in place.
+
+The checkout must preserve the protocol's LF bytes and the locked synthetic worker's CRLF bytes. The two path-specific Git attributes enforce this independently of the local checkout defaults.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$repo = (Get-Location).Path
+$commit = Read-Host 'Approved 40-character execution commit'
+if ($commit -notmatch '^[0-9a-f]{40}$') { throw 'An approved commit is required.' }
+$seed = 'C:\A2A-Benchmark\trusted\offline-2d-supplement'
+$stage = Join-Path (Split-Path $seed) ('phase-4-2-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stage | Out-Null
+Get-ChildItem -LiteralPath $seed | Where-Object Name -ne 'app' |
+    Copy-Item -Destination $stage -Recurse
+$gitSource = Split-Path (Split-Path (Get-Command git.exe).Source)
+Copy-Item -LiteralPath $gitSource -Destination "$stage\git" -Recurse
+$git = "$stage\git\cmd\git.exe"
+& $git clone --no-local --no-checkout --template= "$repo" "$stage\app"
+if ($LASTEXITCODE -ne 0) { throw 'Protected clone failed.' }
+& $git -C "$stage\app" checkout --detach $commit
+if ($LASTEXITCODE -ne 0 -or (& $git -C "$stage\app" rev-parse HEAD) -ne $commit) { throw 'Commit verification failed.' }
+$dirty = & $git -C "$stage\app" status --porcelain --untracked-files=normal
+if ($LASTEXITCODE -ne 0 -or $dirty) { throw 'Protected checkout must be clean.' }
+Copy-Item -LiteralPath "$stage\app\benchmarks\windows_acl\verify-runtime-acl.ps1",
+    "$stage\app\benchmarks\windows_acl\verify-runtime-runner.ps1",
+    "$stage\app\benchmarks\windows_acl\verify_runtime.py" -Destination $stage
+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value |
+    Set-Content -LiteralPath "$stage\authority.sid" -Encoding ascii
+Get-FileHash -LiteralPath $git, "$stage\python.exe", "$stage\authority.sid",
+    "$stage\app\benchmarks\formal_worker.py", "$stage\app\benchmarks\sample_formal_resources.ps1"
+& "$stage\verify-runtime-acl.ps1"
+```
+
+Recheck the Git executable, its loaded dependencies and the staged checkout with both accounts. Bind their reviewed fingerprints and the sampler's protected copy to the run approval. Recheck the sampler's native child observations, fail-closed dispatch, protected handoff and synthetic evidence rejection on the changed deployment with zero inference. Separately confirm a current approved mapping and the exact 818-request scope before formal execution.
