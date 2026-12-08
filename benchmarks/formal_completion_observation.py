@@ -4,6 +4,7 @@ from collections import deque
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
+from hashlib import file_digest
 from http.client import HTTPConnection, HTTPException
 import json
 import os
@@ -11,6 +12,7 @@ from pathlib import Path, PureWindowsPath
 import re
 from select import select
 import socket
+import stat
 from threading import Lock, Timer
 from time import monotonic
 
@@ -575,16 +577,156 @@ def _model_blob_digest(model):
     return digests[0]
 
 
+class _FormalModelStore:
+    """Pin the approved service directory and its verified model files."""
+
+    def __init__(self, path, identity):
+        if (not isinstance(path, str) or not path or not isinstance(identity, dict)
+                or identity.keys() != {"device", "inode"}
+                or type(identity["device"]) is not int or identity["device"] < 0
+                or type(identity["inode"]) is not int or identity["inode"] <= 0):
+            raise ClaimError("Formal model store binding is missing or invalid.")
+        self.root = Path(path)
+        self.identity = (identity["device"], identity["inode"])
+        self._check_root()
+        self._models = {model: self._verify_model(model, digest) for model, (_, digest) in MODELS.items()}
+        self._check_root()
+
+    @staticmethod
+    def _checked_stat(path):
+        info = path.lstat()
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ClaimError("Formal model store path contains a reparse point.")
+        return info
+
+    def _check_root(self):
+        try:
+            if not self.root.is_absolute() or ".." in self.root.parts:
+                raise ClaimError("Formal model store must be an absolute canonical path.")
+            for parent in reversed(self.root.parents):
+                self._checked_stat(parent)
+            info = self._checked_stat(self.root)
+            if (self.root.resolve(strict=True) != self.root or not stat.S_ISDIR(info.st_mode)
+                    or (info.st_dev, info.st_ino) != self.identity):
+                raise ClaimError("Formal model store directory identity differs from approval.")
+        except OSError as exc:
+            raise ClaimError("Formal model store is unavailable.") from exc
+
+    def _file_stat(self, path):
+        try:
+            if not path.is_relative_to(self.root):
+                raise ClaimError("Formal model file escapes the approved store.")
+            for parent in reversed(path.parents):
+                if parent.is_relative_to(self.root):
+                    self._checked_stat(parent)
+            info = self._checked_stat(path)
+            if not stat.S_ISREG(info.st_mode) or path.resolve(strict=True) != path:
+                raise ClaimError("Formal model file is not a canonical regular file.")
+            return info
+        except OSError as exc:
+            raise ClaimError("Formal model file is unavailable.") from exc
+
+    @staticmethod
+    def _fingerprint(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def _verify_file(self, path, *, manifest=False):
+        initial = self._file_stat(path)
+        expected = self._fingerprint(initial)
+        try:
+            with path.open("rb") as stream:
+                opened = os.fstat(stream.fileno())
+                if not os.path.samestat(initial, opened) or opened.st_size != initial.st_size:
+                    raise ClaimError("Formal model file changed before verification.")
+                if manifest:
+                    data = stream.read(_MAX_RESPONSE_BYTES + 1)
+                    if len(data) > _MAX_RESPONSE_BYTES:
+                        raise ClaimError("Formal model manifest exceeds the evidence bound.")
+                    value = data
+                else:
+                    if stream.read(4) != b"GGUF":
+                        raise ClaimError("Formal model blob is not GGUF.")
+                    stream.seek(0)
+                    value = file_digest(stream, "sha256").hexdigest()
+                if self._fingerprint(os.fstat(stream.fileno())) != self._fingerprint(opened):
+                    raise ClaimError("Formal model file changed during verification.")
+        except OSError as exc:
+            raise ClaimError("Formal model file could not be verified.") from exc
+        if self._fingerprint(self._file_stat(path)) != expected:
+            raise ClaimError("Formal model file was replaced during verification.")
+        return value, expected
+
+    @staticmethod
+    def _layers(data):
+        try:
+            manifest = _strict_json(data, "formal model manifest")
+            layers = manifest["layers"]
+            if (type(manifest["schemaVersion"]) is not int or manifest["schemaVersion"] != 2
+                    or not isinstance(layers, list) or any(not isinstance(layer, dict) for layer in layers)):
+                raise ClaimError("Formal model manifest has invalid layers.")
+            return layers
+        except (EvidenceError, KeyError, TypeError) as exc:
+            raise ClaimError("Formal model manifest is invalid.") from exc
+
+    def _verify_model(self, model, digest):
+        name, tag = model.split(":")
+        tag_path = self.root / "manifests/registry.ollama.ai/library" / name / tag
+        data, fingerprint = self._verify_file(tag_path, manifest=True)
+        files = {tag_path: fingerprint}
+        layers = self._layers(data)
+        manifest_type = "application/vnd.docker.distribution.manifest.v2+json"
+        model_type = "application/vnd.ollama.image.model"
+        references = [layer for layer in layers if layer.get("mediaType") == manifest_type]
+        if sha256(data) != digest:
+            # Ollama may expose the digest of the manifest selected by the tag.
+            if len(references) != 1 or references[0].get("digest") != f"sha256:{digest}":
+                raise ClaimError("Formal tag does not select the frozen model manifest.")
+            selected = self.root / "blobs" / f"sha256-{digest}"
+            data, files[selected] = self._verify_file(selected, manifest=True)
+            if (sha256(data) != digest or type(references[0].get("size")) is not int
+                    or references[0]["size"] != len(data)):
+                raise ClaimError("Frozen selected model manifest differs from approval.")
+            selected_layers = self._layers(data)
+            outer_models = [layer for layer in layers if layer.get("mediaType") == model_type]
+            if outer_models and outer_models != [
+                layer for layer in selected_layers if layer.get("mediaType") == model_type
+            ]:
+                raise ClaimError("Formal tag and selected manifest disagree on the model blob.")
+            layers = selected_layers
+        models = [layer for layer in layers if layer.get("mediaType") == model_type]
+        if (any(layer.get("mediaType") == manifest_type for layer in layers) or len(models) != 1
+                or not matches(r"sha256:[0-9a-f]{64}", models[0].get("digest"))
+                or type(models[0].get("size")) is not int):
+            raise ClaimError("Frozen model manifest does not identify a unique GGUF blob.")
+        blob = self.root / "blobs" / models[0]["digest"].replace(":", "-")
+        actual, files[blob] = self._verify_file(blob)
+        if f"sha256:{actual}" != models[0]["digest"] or files[blob][2] != models[0]["size"]:
+            raise ClaimError("Formal GGUF blob fingerprint or size differs from its manifest.")
+        return blob, files
+
+    def blob(self, model):
+        self._check_root()
+        if model not in self._models:
+            raise ClaimError("Formal model is outside the approved store binding.")
+        blob, files = self._models[model]
+        for path, fingerprint in files.items():
+            if self._fingerprint(self._file_stat(path)) != fingerprint:
+                raise ClaimError("Verified formal model file changed.")
+        return blob
+
+
 class _StartupLog:
-    def __init__(self, path, blob):
+    def __init__(self, path, blob, *, blob_path=None):
         if path.resolve(strict=True) != path:
             raise ClaimError("Ollama startup log redirects.")
         self.path = path
         self.blob = blob
+        self.blob_path = blob_path
         self.initial = path.stat()
 
     def __call__(self, started_utc, ended_utc):
-        return _startup_in_exchange(self.read(), self.blob, started_utc, ended_utc)
+        return _startup_in_exchange(self.read(), self.blob, started_utc, ended_utc, blob_path=self.blob_path)
 
     def read(self):
         with self.path.open("rb") as stream:
@@ -599,7 +741,7 @@ class _StartupLog:
         return data
 
 
-def _startup_in_exchange(data, blob, started_utc, ended_utc):
+def _startup_in_exchange(data, blob, started_utc, ended_utc, *, blob_path=None):
     records = [line for line in data.decode("utf-8").splitlines() if 'msg="starting llama-server"' in line]
     if len(records) != 1:
         raise ClaimError("The exchange has no unique model startup record.")
@@ -614,6 +756,12 @@ def _startup_in_exchange(data, blob, started_utc, ended_utc):
     if (len(arguments) != 2 or len(ports) != 1 or not 1 <= int(ports[0]) <= 65535
             or blobs != [blob.removeprefix("sha256:")]):
         raise ClaimError("Model startup does not identify the approved blob and a unique port.")
+    if blob_path is not None:
+        # Go's command log can contain a model path with unquoted spaces.
+        blob_end = arguments[1].find(blob_path.name) + len(blob_path.name)
+        observed = PureWindowsPath(arguments[1][:blob_end].strip('"'))
+        if observed != PureWindowsPath(blob_path) or ".." in observed.parts:
+            raise ClaimError("Model startup blob path differs from the approved service model store.")
     return {"started_utc": stamp.astimezone(UTC).isoformat(), "port": int(ports[0]),
             "executable": arguments[0].strip('"'), "model_blob_digest": blob,
             "log_segment_sha256": sha256(data)}

@@ -14,7 +14,7 @@ from uuid import uuid4
 from benchmarks import compare_intent_runs as comparison
 from benchmarks.formal_attempt_store import ClaimError, json_bytes, publish, sha256
 from benchmarks.formal_completion_observation import (
-    _matches_model, _model_blob_digest, _native_observation, _ollama_model_metadata, _StartupLog,
+    _FormalModelStore, _matches_model, _native_observation, _ollama_model_metadata, _StartupLog,
 )
 from benchmarks.formal_independent_monitoring import AuthorityMonitoring
 from benchmarks.formal_coordinator import _sample_record
@@ -49,6 +49,9 @@ class AuthorityOperator:
         self.listener_path = self._approved_path("ollama_executable", "ollama.exe")
         self.child_path = self._approved_path("inference_executable", "llama-server.exe")
         self.log_path = self._approved_path("ollama_log")
+        self.model_store = _FormalModelStore(
+            self.settings.get("ollama_model_store"), self.settings.get("ollama_model_store_identity"),
+        )
         sampler_path = Path(sampler_path)
         if sampler_path != self._approved_path("sampler_path") or sampler_sha256 != self.settings["sampler_sha256"]:
             raise ClaimError("Formal sampler differs from the authorized service settings.")
@@ -138,11 +141,33 @@ class AuthorityOperator:
         self.collector = self.child = self.attribution = self.startup = None
         self._listener()
         self._version()
+        self._verify_listener_model_store()
         if self.prepare(slot, model) is not True:
             raise ClaimError("Operator did not confirm the exclusive unloaded boundary.")
         self._residency(model, expected=False)
         if len([item for item in self._metadata("/api/tags") if _matches_model(item, model)]) != 1:
             raise ClaimError("Installed model identity differs from the frozen candidate.")
+
+    def _verify_listener_model_store(self):
+        """Bind the service configuration record to the pinned listener startup."""
+        started = datetime.fromisoformat(self.listener.identity.started_utc)
+        stores = []
+        try:
+            with self._approved_path("ollama_log").open("rb") as stream:
+                startup = stream.read(64 * 1024).decode("utf-8", errors="ignore")
+            for line in startup.splitlines():
+                if 'msg="server config" env=' not in line:
+                    continue
+                timestamp = datetime.fromisoformat(line.split(" ", 1)[0].removeprefix("time="))
+                if not 0 <= (timestamp - started).total_seconds() <= 1:
+                    continue
+                environment, _ = json.JSONDecoder().raw_decode(line.split('msg="server config" env=', 1)[1])
+                stores.extend(re.findall(r"(?:\[| )OLLAMA_MODELS:(.*?)(?= [A-Z][A-Z0-9_]*:|\]$)",
+                                         environment))
+        except (OSError, TypeError, ValueError) as exc:
+            raise ClaimError("Formal listener model store configuration is unavailable.") from exc
+        if len(stores) != 1 or PureWindowsPath(stores[0]) != PureWindowsPath(self.model_store.root):
+            raise ClaimError("Formal listener model store differs from the approved service model store.")
 
     def _snapshot(self, model):
         self.session._check_checkout(self.session.grant.execution_commit)
@@ -248,7 +273,11 @@ class AuthorityOperator:
         first = self.startup is None
         resident = self._residency(model, expected=not first)
         if first:
-            self.startup = _StartupLog(self.log_path, _model_blob_digest(model))
+            self._verify_listener_model_store()
+            blob = self.model_store.blob(model)
+            self.startup = _StartupLog(
+                self.log_path, blob.name.replace("-", ":", 1), blob_path=blob,
+            )
         else:
             self._live_checks()
         monitor = self.collector
@@ -263,6 +292,7 @@ class AuthorityOperator:
 
     def after_probe(self, model, before, started, ended):
         if self.attribution is None:
+            self.model_store.blob(model)
             startup = self.startup(started.isoformat(), ended.isoformat())
             child = self._verify_child(startup)
             self.attribution = startup

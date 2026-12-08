@@ -2,11 +2,13 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import json
+import shutil
 
 import httpx
 import pytest
 
 from benchmarks import formal_authority_operator as native
+from benchmarks import formal_completion_observation as observation
 from benchmarks import formal_independent_monitoring as monitoring
 from benchmarks import formal_sampler_admission as admission
 from benchmarks import formal_execution as execution
@@ -23,7 +25,38 @@ from test_formal_independent_monitoring import send
 
 
 @pytest.fixture
-def native_slot(tmp_path, monkeypatch, calibrated):
+def model_store(tmp_path, monkeypatch):
+    root = tmp_path / "protected Ollama models"
+    (root / "blobs").mkdir(parents=True)
+    paths = {}
+    for model in MODELS:
+        name, tag = model.split(":")
+        payload = b"GGUF" + model.encode()
+        blob = root / "blobs" / f"sha256-{sha256(payload)}"
+        blob.write_bytes(payload)
+        layer = {"mediaType": "application/vnd.ollama.image.model",
+                 "digest": f"sha256:{sha256(payload)}", "size": len(payload)}
+        data = json_bytes({"schemaVersion": 2, "layers": [layer]})
+        manifest = root / "manifests/registry.ollama.ai/library" / name / tag
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        digest = sha256(data)
+        selected = root / "blobs" / f"sha256-{digest}"
+        if tag == "4b":
+            selected.write_bytes(data)
+            reference = {"mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+                         "digest": f"sha256:{digest}", "size": len(data)}
+            manifest.write_bytes(json_bytes({"schemaVersion": 2, "layers": [layer, reference]}))
+        else:
+            manifest.write_bytes(data)
+        monkeypatch.setitem(MODELS, model, (len(payload), digest))
+        paths[model] = (manifest, selected, blob)
+    info = root.stat()
+    return root, {"device": info.st_dev, "inode": info.st_ino}, paths
+
+
+@pytest.fixture
+def native_slot(tmp_path, monkeypatch, calibrated, model_store):
+    model_root, model_identity, model_paths = model_store
     protected = tmp_path / "authority"
     protected.mkdir()
     ledger = AuthorityLedger(protected)
@@ -75,6 +108,9 @@ def native_slot(tmp_path, monkeypatch, calibrated):
 
     server = observed(101, -10, 1, paths["ollama_executable"])
     child = observed(202, 66, 101, paths["inference_executable"])
+    initial_log = (f'time={server.identity.started_utc} msg="server config" env='
+                   + json.dumps(f"map[OLLAMA_MODELS:{model_root} OLLAMA_NOPRUNE:true]") + "\n")
+    paths["ollama_log"].write_text(initial_log, encoding="utf-8")
 
     class Sampler:
         returncode = None
@@ -142,7 +178,6 @@ def native_slot(tmp_path, monkeypatch, calibrated):
     monkeypatch.setattr(native.WindowsRunner, "existing", lambda pid: __import__("contextlib").nullcontext(pid))
     monkeypatch.setattr(native, "_native_observation", lambda pid: server if pid == 101 else state.get("child", child))
     monkeypatch.setattr(native, "_ollama_model_metadata", metadata)
-    monkeypatch.setattr(native, "_model_blob_digest", lambda _: "sha256:" + "f"*64)
     monkeypatch.setattr(admission, "SamplerProcess", Sampler)
     # External mapping observations are supplied here; admission and collection remain real.
     monkeypatch.setattr(monitoring, "review_supplement", lambda *args, **kwargs: gpu)
@@ -156,6 +191,7 @@ def native_slot(tmp_path, monkeypatch, calibrated):
         **{key: str(path) for key, path in paths.items()}, "sampler_sha256": sampler_hash,
         "ollama_executable_sha256": sampler_hash, "inference_executable_sha256": sampler_hash,
         "ollama_cli": calibrated_data["ollama_cli"], "adapter_luid": "current",
+        "ollama_model_store": str(model_root), "ollama_model_store_identity": model_identity,
     }}
     session.index = {**{key: ctx[key] for key in ("execution_commit", "session_id", "dataset_sha256", "protocol_sha256")},
                      "events": [{"slot_id": slot} for slot in execution.comparison.SCHEDULE[:7]],
@@ -191,11 +227,11 @@ def native_slot(tmp_path, monkeypatch, calibrated):
         if not state["resident"]:
             advance(max(0, 66 - state["mono"]))
             start = Clock.now(UTC).isoformat()
-            command = f'{paths["inference_executable"]} --model sha256-{"f"*64} --port 12000'
-            paths["ollama_log"].write_text(
-                f'time={start} msg="starting llama-server" cmd={json.dumps(command)}\n'
-                "loaded ROCm backend ggml-hip.dll\noffloaded 37/37 layers to GPU\n", encoding="utf-8",
-            )
+            blob = state.get("startup_blob", model_paths[model][2])
+            command = f'{paths["inference_executable"]} --model {blob} --port 12000'
+            with paths["ollama_log"].open("a", encoding="utf-8") as log:
+                log.write(f'time={start} msg="starting llama-server" cmd={json.dumps(command)}\n'
+                          "loaded ROCm backend ggml-hip.dll\noffloaded 37/37 layers to GPU\n")
             state["resident"] = True
         advance(.15)
         return httpx.Response(200, json={
@@ -208,6 +244,114 @@ def native_slot(tmp_path, monkeypatch, calibrated):
         HTTPStatusError=httpx.HTTPStatusError,
     ))
     return session, operator, state, child, advance
+
+
+def test_bound_store_and_diagnostic_default_are_independent(model_store, tmp_path, monkeypatch):
+    root, identity, paths = model_store
+    default = tmp_path / "profile/.ollama/models"
+    shutil.copytree(root, default)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "profile")
+    tag, _, blob = paths["qwen3:4b"]
+    (default / tag.relative_to(root)).write_bytes(json_bytes(
+        {"layers": [{"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:" + "f" * 64}]},
+    ))
+    assert observation._model_blob_digest("qwen3:4b") == "sha256:" + "f" * 64
+    store = observation._FormalModelStore(str(root), identity)
+    assert store.blob("qwen3:4b") == blob
+    assert store.blob("qwen3:8b-q4_K_M") == paths["qwen3:8b-q4_K_M"][2]
+
+
+@pytest.mark.parametrize("fault", ["manifest", "selected", "blob", "ambiguous", "traversal"])
+def test_bound_store_rejects_invalid_model_evidence(model_store, fault):
+    root, identity, paths = model_store
+    tag, selected, blob = paths["qwen3:4b"]
+    if fault in ("manifest", "ambiguous", "traversal"):
+        document = json.loads(tag.read_bytes())
+        if fault == "manifest":
+            document["layers"][-1]["digest"] = "sha256:" + "f" * 64
+        elif fault == "ambiguous":
+            document["layers"].append(document["layers"][-1])
+        else:
+            document["layers"][-1]["digest"] = "../selected"
+        tag.write_bytes(json_bytes(document))
+    elif fault == "selected":
+        selected.write_bytes(selected.read_bytes() + b" ")
+    else:
+        blob.write_bytes(b"GGUF" + b"x" * (blob.stat().st_size - 4))
+    with pytest.raises(ClaimError):
+        observation._FormalModelStore(str(root), identity)
+
+
+def test_bound_store_rejects_wrong_identity_and_store_substitution(model_store, tmp_path):
+    root, identity, _ = model_store
+    alternate = tmp_path / "substitute"
+    shutil.copytree(root, alternate)
+    with pytest.raises(ClaimError, match="identity"):
+        observation._FormalModelStore(str(alternate), identity)
+    with pytest.raises(ClaimError, match="canonical"):
+        observation._FormalModelStore(str(root / ".." / root.name), identity)
+    store = observation._FormalModelStore(str(root), identity)
+    root.rename(tmp_path / "original")
+    alternate.rename(root)
+    with pytest.raises(ClaimError, match="identity"):
+        store.blob("qwen3:4b")
+
+
+def test_bound_store_rejects_reparse_point(model_store, monkeypatch):
+    root, identity, paths = model_store
+    blob = paths["qwen3:4b"][2]
+    original_lstat = Path.lstat
+
+    def reparse(path):
+        if path == blob:
+            return SimpleNamespace(st_mode=0, st_file_attributes=0x400)
+        return original_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", reparse)
+    with pytest.raises(ClaimError, match="reparse"):
+        observation._FormalModelStore(str(root), identity)
+
+
+@pytest.mark.parametrize("key", ["ollama_model_store", "ollama_model_store_identity"])
+def test_formal_operator_requires_model_store_binding(native_slot, key):
+    session, operator, _, _, _ = native_slot
+    session.environment["service_settings"].pop(key)
+    with pytest.raises(ClaimError, match="binding"):
+        native.AuthorityOperator(
+            session, attempt_grant=operator.attempt_grant, prepare=operator.prepare,
+            observe_current=operator.observe_current,
+            **{k: v for k, v in operator.sampler.items() if k != "sampler_path"},
+            sampler_path=operator.sampler["sampler_path"],
+        )
+
+
+@pytest.mark.parametrize("fault", ["wrong", "missing", "duplicate"])
+def test_formal_operator_rejects_listener_store_before_preparation(native_slot, tmp_path, monkeypatch, fault):
+    _, operator, _, _, _ = native_slot
+    log = operator.log_path.read_text(encoding="utf-8")
+    if fault == "wrong":
+        wrong = str(tmp_path / "other models")
+        log = log.replace(json.dumps(str(operator.model_store.root))[1:-1], json.dumps(wrong)[1:-1])
+    elif fault == "missing":
+        log = ""
+    else:
+        log += log
+    operator.log_path.write_text(log, encoding="utf-8")
+    monkeypatch.setattr(operator, "prepare", lambda *_: pytest.fail("Model preparation was called"))
+    with pytest.raises(ClaimError, match="listener model store differs"):
+        operator.attempt("round-1-4b")
+
+
+def test_formal_probe_rejects_same_blob_from_other_store(native_slot, tmp_path):
+    session, operator, state, _, _ = native_slot
+    source = operator.model_store.blob("qwen3:4b")
+    other = tmp_path / "other models" / source.name
+    other.parent.mkdir()
+    shutil.copyfile(source, other)
+    state["startup_blob"] = other
+    session.index["events"] = [{"slot_id": "keyword"}]
+    with operator.cold_observation("cold-1", "qwen3:4b"), pytest.raises(ClaimError, match="blob path"):
+        session._observe_probe(operator, "qwen3:4b", "fixture")
 
 
 def test_cold_probe_collects_native_baseline_and_retains_sampler_evidence(native_slot):
