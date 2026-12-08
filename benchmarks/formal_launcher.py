@@ -11,6 +11,7 @@ from pathlib import Path
 from benchmarks import compare_intent_runs as comparison
 from benchmarks.formal_attempt_store import ClaimError, json_bytes, publish, sha256
 from benchmarks.formal_authority import AuthorityLedger
+from benchmarks.formal_scope import formal_session_scope_bytes
 from benchmarks.formal_session import OfflineSession
 from benchmarks.formal_transport import launch_runner
 from benchmarks.formal_windows_runner import WindowsRunner
@@ -374,14 +375,12 @@ class FormalIndexProducer:
                 "proposal_sha256": grant.mapping_proposal_sha256,
             }
         draft = comparison._index_document(json_bytes(index))
-        scope = draft if runtime_hashes is None else {
-            "index": draft, "schedule": comparison.SCHEDULE,
-            "environment": environment, "runtime_hashes": runtime_hashes,
-        }
         if (calibration.sha256 != comparison.CALIBRATION_SHA256
                 or sha256(calibration.payload) != calibration.sha256
                 or sha256(comparison._PROTOCOL.read_bytes()) != comparison.PROTOCOL_SHA256
-                or grant.index_sha256 != sha256(json_bytes(scope))
+                or grant.index_sha256 != sha256(formal_session_scope_bytes(
+                    draft, environment=environment, runtime_hashes=runtime_hashes,
+                ))
                 or grant.artifacts != ((reference["path"], reference["sha256"]),)):
             raise ClaimError("Session grant does not bind the exact initial formal index.")
         target = reader.root / "calibration"

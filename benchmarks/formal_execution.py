@@ -22,6 +22,7 @@ from benchmarks.formal_calibration import load_calibration
 from benchmarks.formal_coordinator import reconcile_attempt
 from benchmarks.formal_independent_monitoring import AuthorityMonitoring
 from benchmarks.formal_launcher import FormalIndexProducer, seal_formal_evidence
+from benchmarks.formal_scope import formal_attempt_scope_bytes
 from benchmarks.formal_session import OfflineSession
 from benchmarks.formal_transport import launch_runner
 from benchmarks.formal_windows_runner import WindowsRunner
@@ -84,7 +85,7 @@ class ProtectedSession(OfflineSession):
     def _verify(self, kind, item, authorization, scope, *, slot_id=None):
         request = comparison.TrustRequest(
             kind, self.grant.session_id, self.grant.execution_commit, authorization, item,
-            sha256(json_bytes({**self.index, "scope": scope})),
+            sha256(formal_attempt_scope_bytes(self.index, **scope)),
             ((self.calibration_path, self.calibration.sha256),), slot_id,
             self.grant.mapping_supplement_sha256, self.grant.mapping_proposal_sha256,
         )

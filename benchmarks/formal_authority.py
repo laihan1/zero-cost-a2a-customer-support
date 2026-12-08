@@ -8,13 +8,13 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
 from benchmarks.compare_intent_runs import EvidenceError, TrustRequest, _Reader
 from benchmarks.formal_attempt_store import ClaimError, json_bytes, sha256
 from benchmarks.formal_intent_run import matches
+from benchmarks.formal_scope import authority_binding_bytes as _binding
 
 
 _GRANTS = {
@@ -81,29 +81,6 @@ CREATE TABLE IF NOT EXISTS reviews (
     observation_sha256 TEXT NOT NULL
 );
 """
-
-
-def _binding(request):
-    if (not isinstance(request, TrustRequest)
-            or not matches(r"[0-9a-f]{40}", request.execution_commit)
-            or not matches(r"[0-9a-f]{64}", request.index_sha256)
-            or not all(matches(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", value)
-                       for value in (request.session_id, request.authorization_id, request.item_id))
-            or (request.slot_id is not None
-                and not matches(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", request.slot_id))
-            or ((request.mapping_supplement_sha256 is not None or request.mapping_proposal_sha256 is not None)
-                and not all(matches(r"[0-9a-f]{64}", digest) for digest in
-                            (request.mapping_supplement_sha256, request.mapping_proposal_sha256)))
-            or not request.artifacts
-            or not all(isinstance(path, str) and path and matches(r"[0-9a-f]{64}", digest)
-                       for path, digest in request.artifacts)):
-        raise ClaimError("Invalid authority binding.")
-    value = asdict(request)
-    # Preserve existing unsupplemented grant/review identities in issued ledgers.
-    if request.mapping_supplement_sha256 is None:
-        del value["mapping_supplement_sha256"]
-        del value["mapping_proposal_sha256"]
-    return json_bytes(value)
 
 
 class AuthorityLedger:
