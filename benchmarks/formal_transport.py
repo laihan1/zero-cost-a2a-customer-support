@@ -281,7 +281,12 @@ class _Channel:
 
     def close(self):
         self._closed = True
-        self._socket.close()
+        try:
+            self._socket.close()
+        finally:
+            observer = getattr(self, "_close_observer", None)
+            if observer is not None:
+                _observe(observer, "connection", "closed" if self._socket.fileno() == -1 else "unconfirmed")
 
     def __enter__(self):
         return self
@@ -353,7 +358,38 @@ class CoordinatorChannel(_Channel):
             raise
 
 
-def connect_runner(context, *, timeout=5.0, verify_peer=None):
+def _observe(observer, stage, status):
+    """Report fixed labels only. Observers must be nonblocking and cannot authorize messages."""
+    if observer is not None:
+        try:
+            observer(stage, status)
+        except Exception:
+            pass
+
+
+@contextmanager
+def _observed_stage(observer, stage):
+    _observe(observer, stage, "begin")
+    try:
+        yield
+    except BaseException:
+        _observe(observer, stage, "failed")
+        raise
+    else:
+        _observe(observer, stage, "ok")
+
+
+@contextmanager
+def _observed_socket(sock, observer, name):
+    try:
+        with sock:
+            yield sock
+    finally:
+        if observer is not None:
+            _observe(observer, name, "closed" if sock.fileno() == -1 else "unconfirmed")
+
+
+def connect_runner(context, *, timeout=5.0, verify_peer=None, observer=None):
     """Consume the bootstrap environment once and authenticate the live parent."""
     port_text, secret_text = (os.environ.pop(key, "") for key in _BOOTSTRAP)
     _require(port_text.isascii() and port_text.isdecimal() and len(port_text) <= 5)
@@ -363,33 +399,50 @@ def connect_runner(context, *, timeout=5.0, verify_peer=None):
     identity = _context_identity(context)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.settimeout(_remaining(deadline))
-        sock.connect(("127.0.0.1", port))
+        with _observed_stage(observer, "connect"):
+            sock.settimeout(_remaining(deadline))
+            sock.connect(("127.0.0.1", port))
         sock.setblocking(False)
-        _authenticate(sock, bytes.fromhex(secret_text), identity, deadline, parent=False)
+        with _observed_stage(observer, "hmac"):
+            _authenticate(sock, bytes.fromhex(secret_text), identity, deadline, parent=False)
         if verify_peer is not None:
-            verify_peer(sock)
-        return RunnerChannel(sock, context, identity)
+            with _observed_stage(observer, "peer"):
+                verify_peer(sock)
+        if observer is not None:
+            _remaining(deadline)
+        channel = RunnerChannel(sock, context, identity)
+        if observer is not None:
+            channel._close_observer = observer
+        return channel
     except BaseException:
-        sock.close()
+        try:
+            sock.close()
+        finally:
+            if observer is not None:
+                _observe(observer, "connection", "closed" if sock.fileno() == -1 else "unconfirmed")
         raise
 
 
-def _reap(child, timeout):
+def _reap(child, timeout, observer=None):
     try:
-        child.wait(timeout=timeout)
+        with _observed_stage(observer, "wait"):
+            child.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        child.terminate()
+        with _observed_stage(observer, "terminate"):
+            child.terminate()
         try:
-            child.wait(timeout=timeout)
+            with _observed_stage(observer, "wait_after_terminate"):
+                child.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=timeout)
+            with _observed_stage(observer, "kill"):
+                child.kill()
+            with _observed_stage(observer, "wait_after_kill"):
+                child.wait(timeout=timeout)
 
 
 @contextmanager
 def launch_runner(argv, context, *, env, cwd=None, timeout=5.0, cleanup_timeout=1.0,
-                  spawn=None, verify_peer=None):
+                  spawn=None, verify_peer=None, observer=None):
     """Own one child and its authenticated socket, with caller-supplied environment.
 
     The caller owns domain checks. This helper never starts a benchmark on its own.
@@ -399,34 +452,48 @@ def launch_runner(argv, context, *, env, cwd=None, timeout=5.0, cleanup_timeout=
     identity = _context_identity(context)
     secret = secrets.token_bytes(32)
     child = None
+    conn = None
+    connection_owned = False
     primary = None
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        with _observed_stage(observer, "listener_create"):
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        with _observed_socket(listener, observer, "listener"):
             if os.name == "nt":
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            listener.bind(("127.0.0.1", 0))
-            listener.listen(1)
-            listener.setblocking(False)
+            with _observed_stage(observer, "listener_ready"):
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(1)
+                listener.setblocking(False)
             child_env = {key: value for key, value in env.items() if key.upper() not in _BOOTSTRAP}
             child_env.update(zip(_BOOTSTRAP, (str(listener.getsockname()[1]), secret.hex())))
             # The socket and secret are dedicated to this one launched child.
             try:
-                if spawn is None:
-                    child = subprocess.Popen(
-                        argv, env=child_env, cwd=cwd, close_fds=True, stdin=subprocess.DEVNULL,
-                    )
-                else:
-                    child = spawn(argv, env=child_env, cwd=cwd)
+                with _observed_stage(observer, "spawn"):
+                    if observer is not None:
+                        _remaining(deadline)
+                    if spawn is None:
+                        child = subprocess.Popen(
+                            argv, env=child_env, cwd=cwd, close_fds=True, stdin=subprocess.DEVNULL,
+                        )
+                    else:
+                        child = spawn(argv, env=child_env, cwd=cwd)
             finally:
                 child_env.clear()
-            _wait(listener, deadline)
-            conn, address = listener.accept()
-        with conn:
+            with _observed_stage(observer, "accept"):
+                _wait(listener, deadline)
+                conn, address = listener.accept()
+        with _observed_socket(conn, observer, "connection"):
+            connection_owned = True
             _require(address[0] == "127.0.0.1")
             conn.setblocking(False)
-            _authenticate(conn, secret, identity, deadline, parent=True)
+            with _observed_stage(observer, "hmac"):
+                _authenticate(conn, secret, identity, deadline, parent=True)
             if verify_peer is not None:
-                verify_peer(child, conn)
+                with _observed_stage(observer, "peer"):
+                    verify_peer(child, conn)
+            if observer is not None:
+                _remaining(deadline)
             del secret
             with CoordinatorChannel(conn, context, identity) as channel:
                 yield channel, child
@@ -434,13 +501,21 @@ def launch_runner(argv, context, *, env, cwd=None, timeout=5.0, cleanup_timeout=
         primary = exc
         raise
     finally:
+        if observer is not None and conn is not None and not connection_owned:
+            try:
+                conn.close()
+            except OSError:
+                _observe(observer, "connection", "unconfirmed")
+            else:
+                _observe(observer, "connection", "closed" if conn.fileno() == -1 else "unconfirmed")
         if child is not None:
             try:
                 try:
-                    _reap(child, cleanup_timeout)
+                    _reap(child, cleanup_timeout, observer)
                 finally:
                     if spawn is not None:
-                        child.close()
+                        with _observed_stage(observer, "handle_close"):
+                            child.close()
             except (OSError, subprocess.TimeoutExpired) as exc:
                 if primary is None:
                     raise

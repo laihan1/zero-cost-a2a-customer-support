@@ -87,6 +87,67 @@ def request(kind="finish", **fields):
     }
 
 
+@pytest.mark.parametrize(("mode", "stage"), [("wrong_secret", "hmac"), ("no_connect", "accept"),
+                                             ("disconnect", "peer")])
+def test_lifecycle_failure_and_cleanup_events(mode, stage):
+    events = []
+
+    def observer(name, status):
+        events.append((name, status))
+        # Diagnostics cannot replace the primary failure or skip cleanup.
+        raise RuntimeError("unavailable observer")
+
+    def verify_peer(*_):
+        raise OSError("synthetic peer rejection")
+
+    with pytest.raises((OSError, ValueError)):
+        with launch(mode, timeout=1.5, observer=observer, verify_peer=verify_peer):
+            pytest.fail("Unexpected authenticated handoff")
+    assert ("listener_ready", "ok") in events
+    assert ("spawn", "ok") in events
+    assert (stage, "failed") in events
+    assert ("listener", "closed") in events
+    if stage != "accept":
+        assert ("connection", "closed") in events
+    else:
+        assert ("terminate", "ok") in events
+    assert all(set(event) <= {
+        "listener_create", "listener_ready", "spawn", "listener", "accept", "hmac", "peer",
+        "connection", "wait", "terminate", "wait_after_terminate", "begin", "ok", "closed", "failed",
+    } for event in events)
+
+
+def test_spawn_failure_reports_and_closes_listener():
+    events = []
+
+    def spawn(*_, **__):
+        raise OSError("native spawn failed")
+
+    with pytest.raises(OSError, match="native spawn failed"):
+        with transport.launch_runner([], CONTEXT, env={}, spawn=spawn, observer=lambda *row: events.append(row)):
+            pytest.fail("Unexpected native handoff")
+    assert events[-2:] == [("spawn", "failed"), ("listener", "closed")]
+
+
+def test_observed_socket_close_failure_preserves_failure():
+    events = []
+
+    class Unclosed:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            raise OSError("close failed")
+
+        def fileno(self):
+            return 10
+
+    with pytest.raises(OSError, match="close failed"):
+        with transport._observed_socket(Unclosed(), lambda *row: events.append(row), "connection"):
+            pass
+    assert events == [("connection", "unconfirmed")]
+
+
 def test_owned_child_and_formal_control_round_trip():
     with launch("control") as (channel, child):
         assert child.poll() is None
