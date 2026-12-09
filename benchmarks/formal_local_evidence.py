@@ -22,6 +22,8 @@ class ArtifactInventory:
         self.readers = {"raw": comparison._Reader(raw), "native": comparison._Reader(protected)}
         self.references = {}
         self.validated_index = None
+        self.validated_ledger = None
+        self.dispatch_accounting = None
 
     def add(self, ref, role, *, area="raw"):
         data = self.recheck(self.readers[area], ref, role)

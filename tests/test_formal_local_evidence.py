@@ -15,13 +15,20 @@ def evidence_tree(tmp_path, monkeypatch):
     raw, protected, package = (tmp_path / name for name in ("raw", "protected", "package"))
     for path in (raw, protected, package):
         path.mkdir()
-    plan = SimpleNamespace(results=raw, protected=protected, request=SimpleNamespace(
-        session_id="local-test", execution_commit="a" * 40, authorization_id="session-grant",
-    ))
-    monkeypatch.setattr(entry, "_ledger_evidence", lambda _: {
-        "excluded_from_formal_review": True, "grants": [{"consumed": True}] * 6,
-        "cold_admissions": list(comparison.COLD_IDS), "dispatch_journal": [{"kind": "dispatch"}] * 800,
-    })
+    request = comparison.TrustRequest("execution_authorization", "local-test", "a" * 40,
+                                      "session-grant", "local-test", "d" * 64, (("calibration", "e" * 64),))
+    plan = SimpleNamespace(results=raw, protected=protected, request=request)
+    cases, _ = entry.runner.load_approved_dataset()
+    plan.test_ledger = {
+        "excluded_from_formal_review": True,
+        "registered_grant": ("session-grant",),
+        "grants": [{"id": "session-grant", "consumed": True,
+                    "binding": json.loads(entry.authority_binding_bytes(request))}],
+        "cold_admissions": [(slot,) for slot in comparison.COLD_IDS],
+        "attempts": [],
+        "dispatch_journal": [],
+    }
+    monkeypatch.setattr(entry, "_ledger_evidence", lambda _: plan.test_ledger)
 
     def write(path, data, *, root=raw):
         payload = data if isinstance(data, bytes) else json_bytes(data)
@@ -39,15 +46,49 @@ def evidence_tree(tmp_path, monkeypatch):
         "mapping_binding": mapping, "events": [],
     }
 
-    def probe(name):
-        log = write(f"{name}.log", b"probe producer log")
-        return write(f"{name}.json", {"producer_log": log})
+    def probe(name, context, model, sequence, rank, probe_id, attempt_id=None):
+        dispatch = {"context": context, "model": model, "sequence": sequence, "rank": rank}
+        digest = sha256(json_bytes(dispatch))
+        outcome = {"completion": "confirmed", "latency_ms": 1.25}
+        observation = {"origin": "authority_native_runner", "context": dispatch}
+        write(f"formal-probe-dispatch-{digest}.json", {**observation, "observation": {}}, root=protected)
+        write(f"formal-probe-outcome-{digest}.json",
+              {**observation, "observation": {"stop_reason": None, "outcome": outcome}}, root=protected)
+        log = write(f"{name}.log", dispatch)
+        return write(f"{name}.json", {**outcome, "producer_log": log, "session_id": "local-test",
+                                     "probe_id": probe_id, "attempt_id": attempt_id,
+                                     "kind": "warmup" if attempt_id else "cold",
+                                     "candidate": comparison._model(model)})
 
-    for slot in comparison.SCHEDULE:
+    for sequence, slot in enumerate(comparison.SCHEDULE):
         if slot in comparison.COLD_IDS:
-            index["events"].append({"kind": "cold", "slot_id": slot, "evidence": probe(slot)})
+            model = comparison.COLD_MODELS[comparison.COLD_IDS.index(slot)]
+            index["events"].append({"kind": "cold", "slot_id": slot, "evidence": probe(
+                slot, {"session_id": "local-test"}, model, sequence, 1, slot,
+            )})
             continue
-        context = {"session_id": "local-test", "slot_id": slot}
+        attempt, grant = f"attempt-{slot}", f"grant-{slot}"
+        model = comparison.SLOTS.get(slot)
+        context = {"session_id": "local-test", "slot_id": slot, "attempt_id": attempt,
+                   "candidate": comparison._model(model) if model else None}
+        plan.test_ledger["attempts"].append(dict(attempt=attempt, slot=slot, authorization_id=grant, state="final"))
+        plan.test_ledger["grants"].append({"id": grant, "consumed": True, "binding": {
+            "kind": "attempt_execution_authorization", "session_id": "local-test", "execution_commit": "a" * 40,
+            "item_id": attempt, "slot_id": slot, "authorization_id": grant,
+        }})
+        journal = plan.test_ledger["dispatch_journal"]
+        for case_number, case in enumerate(cases, 1):
+            target = {"case_id": case["id"], "sequence": case_number, "permit_id": f"{slot}-{case_number}"}
+            dispatch = target
+            if model:
+                journal.extend([
+                    dict(attempt=attempt, kind="permit_issued", data={**target, "authorized_monotonic": 1}),
+                    dict(attempt=attempt, kind="dispatch_intent", data=target),
+                ])
+                dispatch = {**target, "authorized_monotonic": 2}
+            journal.extend([dict(attempt=attempt, kind="dispatch", data=dispatch),
+                            dict(attempt=attempt, kind="outcome", data=target)])
+        journal.append(dict(attempt=attempt, kind="finish_ack", data={"attempted": 200}))
         artifacts = {
             "raw": write(f"{slot}/result.json", b'{"result":"fixture"}'),
             "score": write(f"{slot}/score.json", b'{"score":"fixture"}'),
@@ -74,7 +115,10 @@ def evidence_tree(tmp_path, monkeypatch):
             "pending": write(f"{slot}/pending.json", {"context": context}),
             "manifest": write(f"{slot}/final.json", {"status": "complete", "context": context, "artifacts": artifacts}),
             "provenance": write(f"{slot}/provenance.json", {"producer_log": log}),
-            "warmups": [] if slot == comparison.KEYWORD else [probe(f"{slot}/warm-{i}") for i in range(3)],
+            "warmups": [] if not model else [
+                probe(f"{slot}/warm-{i}", context, model, sequence, i + 1, f"{attempt}-warmup-{i + 1}", attempt)
+                for i in range(3)
+            ],
         })
     filename = Path("local-test-index.json")
     write(filename, index)
@@ -93,12 +137,111 @@ def test_exact_required_bytes_are_packaged(evidence_tree):
     report = json.loads((package / "package.json").read_bytes())
     assert report["schedule_state"] == "completed_local_run"
     assert report["formal_recommendation"] is None
+    accounting = report["dispatch_accounting"]
+    assert (accounting["classification_dispatches"], accounting["inference_requests"],
+            accounting["cold_probes"], accounting["warmups"]) == (1000, 818, 6, 12)
+    assert accounting["slots"]["keyword"] == {"classification_dispatches": 200, "inference_requests": 0}
+    assert all(accounting["slots"][slot] == {"classification_dispatches": 200, "inference_requests": 200}
+               for slot in comparison.SLOTS)
     assert len(report["required_artifacts"]) == len(inventory.references)
     for ref in report["required_artifacts"]:
         actual = (package / ref["path"]).read_bytes()
         assert len(actual) == ref["size_bytes"] and sha256(actual) == ref["sha256"]
     assert (package / "raw/cold-1.json").read_bytes() == (plan.results / "cold-1.json").read_bytes()
     assert (package / "raw/round-1-4b/result.json").read_bytes() == b'{"result":"fixture"}'
+
+
+@pytest.mark.parametrize("fault, detail", [
+    ("wrong-slot", "protected journal"),
+    ("duplicate", "protected journal"),
+    ("missing", "protected journal"),
+    ("out-of-order", "dispatch or outcome identity"),
+    ("keyword-inference", "unexpected inference attribution"),
+    ("missing-permit", "protected journal"),
+    ("over-budget", "unexpected journal dispatch"),
+    ("wrong-grant", "consumed grant binding mismatch"),
+    ("missing-admission", "cold admissions"),
+    ("latched-drain", "unexpected journal dispatch"),
+])
+def test_invalid_dispatch_accounting_preserves_prefix(evidence_tree, fault, detail):
+    plan, package, filename, index = evidence_tree
+    ledger = plan.test_ledger
+    journal = ledger["dispatch_journal"]
+    dispatches = [i for i, event in enumerate(journal) if event["kind"] == "dispatch"]
+    first_llm = dispatches[200]
+    if fault == "wrong-slot":
+        journal[first_llm]["attempt"] = "attempt-round-1-8b"
+    elif fault == "duplicate":
+        journal.insert(first_llm, journal[first_llm].copy())
+    elif fault == "missing":
+        del journal[first_llm]
+    elif fault == "out-of-order":
+        journal[first_llm]["data"]["case_id"] = "incorrect-case"
+        journal[first_llm + 1]["data"]["case_id"] = "incorrect-case"
+    elif fault == "keyword-inference":
+        journal[dispatches[0]]["data"]["authorized_monotonic"] = 1
+    elif fault == "missing-permit":
+        del journal[first_llm - 2]
+    elif fault == "over-budget":
+        journal.append(journal[dispatches[-1]].copy())
+    elif fault == "wrong-grant":
+        ledger["grants"][-1]["binding"]["slot_id"] = "keyword"
+    elif fault == "missing-admission":
+        ledger["cold_admissions"].pop()
+    else:
+        journal.append(dict(attempt="attempt-round-2-4b", kind="stop",
+                            data={"reasons": ["server_drain_unconfirmed"]}))
+    inventory = ArtifactInventory(plan.results, plan.protected)
+    with pytest.raises(ArtifactIntegrityError, match=detail) as failed:
+        validate(plan, filename, index, inventory)
+    with pytest.raises(ClaimError, match="partial package"):
+        entry._capture_evidence(plan, package, filename, "ArtifactIntegrityError", ledger_opened=False,
+                                inventory=inventory, integrity_issue=failed.value.detail)
+    report = json.loads((package / "package.json").read_bytes())
+    assert report["schedule_state"] == "incomplete"
+    assert report["dispatch_accounting"] is None
+    assert report["formal_recommendation"] is None
+    assert (package / "raw" / filename).read_bytes() == json_bytes(index)
+
+
+@pytest.mark.parametrize("kind", ["cold", "warmup"])
+@pytest.mark.parametrize("fault", ["missing", "extra"])
+def test_probe_accounting_requires_exact_protected_dispatches(evidence_tree, kind, fault):
+    plan, _, filename, index = evidence_tree
+    sequence = 1 if kind == "cold" else 7
+    probe_ref = index["events"][sequence]["evidence" if kind == "cold" else "warmups"]
+    if kind == "warmup":
+        probe_ref = probe_ref[0]
+    record = json.loads((plan.results / probe_ref["path"]).read_bytes())
+    dispatch = (plan.results / record["producer_log"]["path"]).read_bytes()
+    native = plan.protected / f"formal-probe-dispatch-{sha256(dispatch)}.json"
+    if fault == "missing":
+        native.unlink()
+    else:
+        extra = json.loads(native.read_bytes())
+        extra["context"]["sequence"] = 99
+        digest = sha256(json_bytes(extra["context"]))
+        (plan.protected / f"formal-probe-dispatch-{digest}.json").write_bytes(json_bytes(extra))
+    with pytest.raises(ArtifactIntegrityError, match="Missing evidence|unexpected protected probe"):
+        validate(plan, filename, index, ArtifactInventory(plan.results, plan.protected))
+
+
+def test_ledger_change_during_capture_keeps_package_incomplete(evidence_tree):
+    plan, package, filename, index = evidence_tree
+    inventory = ArtifactInventory(plan.results, plan.protected)
+    validate(plan, filename, index, inventory)
+    log = plan.protected / "ollama.log"
+    log.write_bytes(b"synthetic service log")
+    plan.settings = {"ollama_log": str(log)}
+    plan.test_ledger["dispatch_journal"].pop()
+    with pytest.raises(ClaimError, match="partial package"):
+        entry._capture_evidence(plan, package, filename, None, ledger_opened=True, inventory=inventory)
+    report = json.loads((package / "package.json").read_bytes())
+    assert report["schedule_state"] == "incomplete"
+    assert report["capture_problems"] == [{
+        "path": "ledger-evidence.json", "error": "Protected dispatch evidence changed during capture.",
+    }]
+    assert (package / "ledger-evidence.json").read_bytes() == json_bytes(plan.test_ledger)
 
 
 @pytest.mark.parametrize(("path", "replacement", "message"), [

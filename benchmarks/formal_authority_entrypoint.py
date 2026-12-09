@@ -25,6 +25,7 @@ from benchmarks.formal_authority import AuthorityLedger
 from benchmarks.formal_authority_operator import verify_listener_model_store
 from benchmarks.formal_calibration import load_calibration
 from benchmarks.formal_completion_observation import _matches_model, _native_observation, _ollama_model_metadata
+from benchmarks.formal_dispatch_accounting import completed_dispatch_accounting
 from benchmarks.formal_execution import ProtectedSession
 from benchmarks.formal_gpu_mapping import protected_mapping_verifier
 from benchmarks.formal_launcher import _verify_native_attempts
@@ -477,13 +478,18 @@ def _validate_completed_run(plan, index, *, expected_index=None, inventory=None)
              and tuple(event["slot_id"] for event in document["events"]) == comparison.SCHEDULE,
              "The completed index does not match the authorized local schedule.")
     comparison._Session(reader, document, ref["sha256"], None).schedule()
-    ledger = _ledger_evidence(plan)
-    _require(ledger["excluded_from_formal_review"] and len(ledger["grants"]) == 6
-             and all(grant["consumed"] for grant in ledger["grants"])
-             and len(ledger["cold_admissions"]) == 6
-             and sum(event["kind"] == "dispatch" for event in ledger["dispatch_journal"]) == 800,
-             "Protected request or authorization accounting is incomplete.")
     inventory.required_documents(document)
+    ledger = _ledger_evidence(plan)
+    cases, _ = runner.load_approved_dataset()
+    try:
+        accounting = completed_dispatch_accounting(
+            document, ledger, inventory, [case["id"] for case in cases],
+            json.loads(authority_binding_bytes(plan.request)),
+        )
+    except ArtifactIntegrityError:
+        raise
+    except (ClaimError, comparison.EvidenceError, KeyError, TypeError, AttributeError) as exc:
+        raise ArtifactIntegrityError("dispatch accounting for session index", ref, exc) from exc
     try:
         _verify_native_attempts(plan.protected, reader, document, trusted_reader=inventory)
     except ArtifactIntegrityError:
@@ -491,6 +497,8 @@ def _validate_completed_run(plan, index, *, expected_index=None, inventory=None)
     except (ClaimError, comparison.EvidenceError, KeyError, TypeError, AttributeError) as exc:
         raise ArtifactIntegrityError("native corroboration for session index", ref, exc) from exc
     inventory.validated_index = index.name
+    inventory.validated_ledger = json_bytes(ledger)
+    inventory.dispatch_accounting = accounting
 
 
 def _capture_evidence(plan, evidence, index, failure, *, ledger_opened, inventory=None, integrity_issue=None):
@@ -549,9 +557,14 @@ def _capture_evidence(plan, evidence, index, failure, *, ledger_opened, inventor
             problems.append({"path": path.name, "error": type(exc).__name__})
     if ledger_opened:
         try:
-            publish(evidence / "ledger-evidence.json", json_bytes(_ledger_evidence(plan)))
+            ledger = json_bytes(_ledger_evidence(plan))
+            destination = evidence / "ledger-evidence.json"
+            publish(destination, ledger)
+            if inventory is not None and inventory.validated_ledger is not None:
+                _require(ledger == inventory.validated_ledger and _digest(destination) == sha256(ledger),
+                         "Protected dispatch evidence changed during capture.")
         except Exception as exc:
-            problems.append({"path": "ledger-evidence.json", "error": type(exc).__name__})
+            problems.append({"path": "ledger-evidence.json", "error": str(exc)})
     artifacts = []
     for path in sorted(evidence.rglob("*")):
         if path.is_dir():
@@ -582,6 +595,7 @@ def _capture_evidence(plan, evidence, index, failure, *, ledger_opened, inventor
         "schedule_state": "completed_local_run" if complete else "incomplete",
         "index": index.name if index else None, "failure": failure, "capture_problems": problems,
         "required_artifacts": list(required.values()),
+        "dispatch_accounting": inventory.dispatch_accounting if complete else None,
     }))
     _require(not problems, "Some artifacts could not be captured; the partial package was retained.")
 
