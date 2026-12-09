@@ -208,6 +208,13 @@ See the [benchmark foundation](benchmarks/README.md) for the schema, quotas, rev
 
 Phase 5.5.2 and Phase 5.5.2.3 remain incomplete. Formal full-dataset LLM evaluation requires separate user approval.
 
+The accepted single-developer scope has a separate publication outcome. It
+preserves the frozen measurement design and discloses the absence of independent
+human review. Its remaining steps are entrypoint implementation and technical
+review, one zero-inference deployment acceptance, then separately authorized
+local execution and evidence publication. See the
+[single-developer scope](benchmarks/README.md#single-developer-acceptance-scope).
+
 - [x] 5.5.2.1 — Benchmark Runner. Implemented and technically accepted within the offline scope. See the [verification record](benchmarks/README.md#accepted-offline-verification).
 - [x] 5.5.2.2 — Accuracy and Scoring. Implemented and technically accepted within the offline scope. See the [scoring contract](benchmarks/README.md#offline-scoring).
 - [ ] 5.5.2.3 — Model Comparison.

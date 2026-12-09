@@ -11,7 +11,7 @@ from pathlib import Path
 from benchmarks import compare_intent_runs as comparison
 from benchmarks.formal_attempt_store import ClaimError, json_bytes, publish, sha256
 from benchmarks.formal_authority import AuthorityLedger
-from benchmarks.formal_scope import formal_session_scope_bytes
+from benchmarks.formal_scope import SINGLE_DEVELOPER_SCOPE, formal_initial_index, formal_session_scope_bytes
 from benchmarks.formal_session import OfflineSession
 from benchmarks.formal_transport import launch_runner
 from benchmarks.formal_windows_runner import WindowsRunner
@@ -289,8 +289,8 @@ def seal_formal_evidence(ledger, results, index_name, *, expected_index_sha256, 
         raise ClaimError("Only formal-origin evidence can enter this verifier.")
     # Reject unaudited submission before copying any Runner-supplied artifacts.
     index = comparison._index_document(data)
-    if ledger.is_isolated(index["session_id"]):
-        raise ClaimError("Authority recorded this session as isolated.")
+    if ledger.excludes_formal_review(index["session_id"]):
+        raise ClaimError("Authority recorded this session as isolated or single-developer.")
     binding = index.get("mapping_binding", {})
     calibration = index["calibration"]
     reader.artifact(calibration, "frozen calibration")
@@ -361,20 +361,8 @@ class FormalIndexProducer:
                 or grant.kind != "execution_authorization"
                 or grant.item_id != grant.session_id or grant.slot_id is not None):
             raise ClaimError("A separate protected Authority and session grant are required.")
-        reference = {"path": f"calibration/{grant.session_id}-v1.json",
-                     "sha256": calibration.sha256, "size_bytes": len(calibration.payload)}
-        index = {
-            "schema_version": 1, "origin": "formal_execution", "session_id": grant.session_id,
-            "protocol_sha256": comparison.PROTOCOL_SHA256, "dataset_sha256": comparison.scorer.APPROVED_SHA256,
-            "execution_commit": grant.execution_commit, "authorization_id": grant.authorization_id,
-            "calibration": reference, "events": [],
-        }
-        if grant.mapping_supplement_sha256 is not None or grant.mapping_proposal_sha256 is not None:
-            index["mapping_binding"] = {
-                "supplement_sha256": grant.mapping_supplement_sha256,
-                "proposal_sha256": grant.mapping_proposal_sha256,
-            }
-        draft = comparison._index_document(json_bytes(index))
+        draft = formal_initial_index(grant, calibration)
+        reference = draft["calibration"]
         if (calibration.sha256 != comparison.CALIBRATION_SHA256
                 or sha256(calibration.payload) != calibration.sha256
                 or sha256(comparison._PROTOCOL.read_bytes()) != comparison.PROTOCOL_SHA256
@@ -386,20 +374,23 @@ class FormalIndexProducer:
         target = reader.root / "calibration"
         if target.resolve() != target:
             raise ClaimError("Calibration publication path redirects.")
-        if "mapping_binding" in index:
+        if "mapping_binding" in draft:
             if mapping_verifier is None:
                 raise ClaimError("Independent supplemental mapping verification is unavailable.")
-            approved = mapping_verifier(index["mapping_binding"], calibration)
+            approved = mapping_verifier(draft["mapping_binding"], calibration)
             if (not isinstance(approved, dict) or approved.get("execution_authorized") is not False
-                    or any(approved.get(key) != digest for key, digest in index["mapping_binding"].items())):
+                    or any(approved.get(key) != digest for key, digest in draft["mapping_binding"].items())):
                 raise ClaimError("Independent supplemental mapping does not match the session grant.")
-        if not ledger.consume_formal_session(grant):
+        local_run = (environment or {}).get("service_settings", {}).get("acceptance_scope") == SINGLE_DEVELOPER_SCOPE
+        if local_run and (runtime_hashes is None or "mapping_binding" not in draft):
+            raise ClaimError("Local benchmark authorization must bind the protected runtime and mapping.")
+        if not ledger.consume_formal_session(grant, exclude_formal_review=local_run):
             raise ClaimError("Session authorization is missing, expired, mismatched or replayed.")
         target.mkdir(exist_ok=True)
         publish(reader.root.joinpath(*reference["path"].split("/")), calibration.payload)
         self.reader = reader
         self._draft_bytes = json_bytes(draft)
-        self.mapping = approved if "mapping_binding" in index else None
+        self.mapping = approved if "mapping_binding" in draft else None
 
     def publish_index(self, events):
         if type(events) is not list:

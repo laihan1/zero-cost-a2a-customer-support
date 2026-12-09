@@ -10,6 +10,12 @@ All notable changes to the Zero-Cost A2A Customer Support System will be documen
 - Recorded 1,067 collected, 1,028 passed, and 39 service-dependent exclusions, with zero failures or skips. This documentation-only closeout preserves the revised Phase .3 scope and unverified live drain limitations.
 - Accepted readiness for independent execution approval. Formal execution is not approved, and authorization remains 0/818. The exact execution commit, current GPU mapping applicability and explicit authorization for the 818-request schedule require separate checks.
 
+### Single-Developer Acceptance Scope
+
+- Added a private Owner-confirmed Authority workflow for local benchmark evidence.
+  Local sessions are excluded from formal review and archive admission by the
+  protected ledger. Implementation scope grants no inference authorization.
+
 ### Phase 5.5.2.3.4.1 — Protected Execution Integration
 
 - Connected the Authority-owned schedule, protected attempt journal, private Runner, independent sampler, and formal evidence index. Dispatch is recorded before handoff and unresolved requests stop progression.

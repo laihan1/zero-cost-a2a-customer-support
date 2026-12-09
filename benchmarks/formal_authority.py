@@ -35,6 +35,7 @@ _REVIEW_GRANT = {
     "monitoring_continuity": {"attempt_execution_authorization", "replacement_execution_authorization"},
     "replacement_authorization": {"replacement_execution_authorization"},
 }
+_LOCAL_REVIEW_PREFIX = "single-developer:"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS grants (
     id TEXT PRIMARY KEY COLLATE NOCASE,
@@ -115,6 +116,17 @@ class AuthorityLedger:
         with closing(self._connect()) as db:
             return db.execute("SELECT 1 FROM isolated_sessions WHERE session_id=?", (session_id,)).fetchone() is not None
 
+    @staticmethod
+    def _excludes_formal_review(db, session_id):
+        return db.execute(
+            "SELECT 1 FROM isolated_sessions WHERE session_id IN (?,?)",
+            (session_id, _LOCAL_REVIEW_PREFIX + session_id),
+        ).fetchone() is not None
+
+    def excludes_formal_review(self, session_id):
+        with closing(self._connect()) as db:
+            return self._excludes_formal_review(db, session_id)
+
     def admit_cold_probe(self, session, slot_id):
         """Debit one frozen cold slot against the exact consumed session grant."""
         from benchmarks.compare_intent_runs import COLD_IDS
@@ -166,10 +178,10 @@ class AuthorityLedger:
             return False
         return self._consume(request, valid_through=until)
 
-    def consume_formal_session(self, request):
+    def consume_formal_session(self, request, *, exclude_formal_review=False):
         if request.kind != "execution_authorization":
             return False
-        return self._consume(request, formal_session=True)
+        return self._consume(request, formal_session=True, exclude_formal_review=exclude_formal_review)
 
     def consume(self, request):
         if request.kind == "isolated_conditional_termination_authorization":
@@ -195,7 +207,8 @@ class AuthorityLedger:
             return False
         return self._consume(request, event_sha256=reference["sha256"], original=original)
 
-    def _consume(self, request, *, event_sha256=None, original=None, formal_session=False, valid_through=None):
+    def _consume(self, request, *, event_sha256=None, original=None, formal_session=False,
+                 valid_through=None, exclude_formal_review=False):
         binding = _binding(request)
         if request.kind not in _GRANTS:
             return False
@@ -227,6 +240,11 @@ class AuthorityLedger:
                         return False
                     db.execute("INSERT INTO formal_sessions VALUES (?,?)",
                                (request.session_id, request.authorization_id))
+                    if exclude_formal_review:
+                        # A colon is unavailable to real session IDs. Keep native
+                        # sampler admission distinct from review exclusion.
+                        db.execute("INSERT INTO isolated_sessions VALUES (?)",
+                                   (_LOCAL_REVIEW_PREFIX + request.session_id,))
                 db.execute("UPDATE grants SET consumed=? WHERE id=?", (now.isoformat(), request.authorization_id))
                 if event_sha256 is not None:
                     db.execute("INSERT INTO conditional_termination_consumptions VALUES (?,?)",
@@ -378,12 +396,12 @@ class AuthorityLedger:
     def record_review(self, request, observation_name, observation_sha256):
         """Authority operator records an independently verified observation digest."""
         binding = _binding(request)
-        if self.is_isolated(request.session_id):
-            raise ClaimError("Isolated sessions cannot receive formal evidence reviews.")
         if request.kind not in _REVIEW_GRANT or not matches(r"[0-9a-f]{64}", observation_sha256):
             raise ClaimError("Invalid independent review.")
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if self._excludes_formal_review(db, request.session_id):
+                raise ClaimError("Isolated or single-developer sessions cannot receive formal evidence reviews.")
             row = db.execute("SELECT binding,consumed FROM grants WHERE id=?",
                              (request.authorization_id,)).fetchone()
             if row is None or row[1] is None:
@@ -406,9 +424,9 @@ class AuthorityLedger:
         """Comparison callback. Only the exact independently recorded binding passes."""
         binding = _binding(request)
         try:
-            if self.is_isolated(request.session_id):
-                return False
             with closing(self._connect()) as db:
+                if self._excludes_formal_review(db, request.session_id):
+                    return False
                 row = db.execute("SELECT observation_name,observation_sha256 FROM reviews WHERE binding=?",
                                  (binding,)).fetchone()
             return row is not None and self._observation_digest(row[0], request) == row[1]

@@ -810,3 +810,75 @@ The production Authority monitoring batch passed 23 tests with synthetic observa
 Phase 5.5.2.3.4.3 retains its revised scope. Live diagnostic-induced timeout drain, natural 15-second timeout drain and active-inference `/api/ps` timing remain unverified. Actual inference process termination remains disabled. If a specific request's drain cannot be confirmed within 30 seconds, latch `server_drain_unconfirmed`, preserve the affected evidence, and deny subsequent dispatch and warm-up.
 
 Before formal execution, independently approve the exact execution commit and verify a clean protected deployment, current calibration and valid GPU mapping. Check the mapping's expiry, boot, hardware, driver and counter identity. Obtain separate renewal approval if required. Confirm native inference child attribution, ROCm HIP, 37/37 offload and context 2048 before the first formal case. Explicitly authorize all 818 requests before using a formal execution grant.
+
+### Single-Developer Acceptance Scope
+
+The Project Owner approved implementation of a separate local workflow. Actual
+inference still requires explicit authorization. Its publication designation is
+**Single-Developer Local LLM Benchmark — Protocol v1.0 Measurement Design, Without Independent Human Review**.
+Report measured scores, latency, resources and evidence gaps under that
+designation. Local packages always carry `formal_recommendation=null`. Do not
+publish them as independently accepted formal comparisons or model selections.
+
+The Project Owner and Windows Authority operator are one person. ChatGPT and
+Codex provide AI-assisted technical review and verification. They do not supply
+independent human review or independently authenticated authorization. A local
+administrator can bypass the entrypoint and alter locally controlled evidence.
+Console decisions are self-attested Owner decisions. Hashes bind their contents
+and provide reproducibility evidence. The Restricted Runner cannot write the
+Authority ledger, runtime, approvals or protected package.
+
+The private entrypoint reuses the protected native schedule and per-case
+controls. On session grant consumption it atomically registers the session and
+adds its ID to the existing formal-review exclusion registry. Both formal review
+and archive checks consult that protected registry, regardless of report labels.
+Internal raw files use the existing engine's format. They only establish local
+completion after protected native observations and dispatch accounting reconcile.
+Synthetic fixtures remain isolated and cannot establish actual local inference.
+
+#### Authority commands
+
+After Step 2 validates an exact clean protected commit, run under its Authority
+account with its protected Python. First review the deterministic plan. Only
+after separate execution clearance may the Owner invoke `run` with that digest.
+The Owner types the displayed confirmation for the session and for each of the
+five exact preflight-bound attempts. The console allows 120 seconds per decision
+including the immediate recheck. It requests the Runner password interactively,
+with no echo fallback. On refusal, timeout or drift the session stops without
+refreshing the approved snapshot or retrying.
+
+```powershell
+& "$Runtime\python.exe" -I -B -m benchmarks.formal_authority_entrypoint plan --config $Config
+& "$Runtime\python.exe" -I -B -m benchmarks.formal_authority_entrypoint run --config $Config --plan-sha256 $ReviewedPlanSha256
+```
+
+The config is an Authority-owned JSON file under the protected root. Supply
+`runtime`, `ledger`, `ledger_sha256`, an existing empty dedicated `results`
+directory under raw, `execution_commit`, `session_id`, `authorization_id`,
+`expires_at_utc`, `calibration`, `python`, `dependencies`, `runtime_hashes`,
+`mapping_proposal`, `mapping_approval` and the three `mapping_*_sha256` values
+(`proposal`, `supplement`, `approval`). Use canonical absolute paths.
+`runtime_hashes` maps the audited relative runtime paths to SHA-256.
+`service_settings` carries the previously described service and sampler fields
+plus `ollama_listener` (native identity, executable and creation FILETIME),
+`ollama_model_store` and its `ollama_model_store_identity` (`device`, `inode`).
+Bind the actual Authority-owned startup log. Step 2 must stage and verify those
+values and the exact isolated Python paths.
+
+Reserve seven hours of remaining validity for the start. No model management
+commands are permitted by this entrypoint. The Owner keeps all other Ollama
+clients disconnected, and the workflow waits at most eleven minutes for verified
+natural nonresidency after a completed request. It sends only metadata GETs
+during preparation. The frozen schedule, 818-request ceiling, live monitoring,
+30-second fail-closed drain boundary and resource limits continue to apply.
+Diagnostic-induced and natural 15-second timeout drain, active-inference
+`/api/ps` timing and full-session cross-process resumption remain unverified.
+Actual inference-process termination stays disabled.
+
+Consolidated roadmap:
+
+1. Implement and review the local acceptance scope and private Authority entrypoint.
+2. Verify the complete isolated 818-request mock workflow, dual-account deployment
+   and exact execution commit without inference.
+3. Separately authorize a bounded live run, confirm live gates and publish its
+   local evidence package or the preserved incomplete prefix.

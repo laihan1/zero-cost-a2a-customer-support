@@ -25,6 +25,28 @@ from benchmarks.formal_windows_runner import WindowsRunner, loopback_listener_pi
 from benchmarks.score_intents import APPROVED_SHA256
 
 
+def verify_listener_model_store(log_path, model_store, listener):
+    """Bind protected startup configuration to the observed native listener."""
+    started = datetime.fromisoformat(listener.started_utc)
+    stores = []
+    try:
+        with log_path.open("rb") as stream:
+            startup = stream.read(64 * 1024).decode("utf-8", errors="ignore")
+        for line in startup.splitlines():
+            if 'msg="server config" env=' not in line:
+                continue
+            timestamp = datetime.fromisoformat(line.split(" ", 1)[0].removeprefix("time="))
+            if not 0 <= (timestamp - started).total_seconds() <= 1:
+                continue
+            environment, _ = json.JSONDecoder().raw_decode(line.split('msg="server config" env=', 1)[1])
+            stores.extend(re.findall(r"(?:\[| )OLLAMA_MODELS:(.*?)(?= [A-Z][A-Z0-9_]*:|\]$)",
+                                     environment))
+    except (OSError, TypeError, ValueError) as exc:
+        raise ClaimError("Formal listener model store configuration is unavailable.") from exc
+    if len(stores) != 1 or PureWindowsPath(stores[0]) != PureWindowsPath(model_store):
+        raise ClaimError("Formal listener model store differs from the approved service model store.")
+
+
 class AuthorityOperator:
     """Observe the actual listener and independently bound inference child.
 
@@ -150,24 +172,8 @@ class AuthorityOperator:
 
     def _verify_listener_model_store(self):
         """Bind the service configuration record to the pinned listener startup."""
-        started = datetime.fromisoformat(self.listener.identity.started_utc)
-        stores = []
-        try:
-            with self._approved_path("ollama_log").open("rb") as stream:
-                startup = stream.read(64 * 1024).decode("utf-8", errors="ignore")
-            for line in startup.splitlines():
-                if 'msg="server config" env=' not in line:
-                    continue
-                timestamp = datetime.fromisoformat(line.split(" ", 1)[0].removeprefix("time="))
-                if not 0 <= (timestamp - started).total_seconds() <= 1:
-                    continue
-                environment, _ = json.JSONDecoder().raw_decode(line.split('msg="server config" env=', 1)[1])
-                stores.extend(re.findall(r"(?:\[| )OLLAMA_MODELS:(.*?)(?= [A-Z][A-Z0-9_]*:|\]$)",
-                                         environment))
-        except (OSError, TypeError, ValueError) as exc:
-            raise ClaimError("Formal listener model store configuration is unavailable.") from exc
-        if len(stores) != 1 or PureWindowsPath(stores[0]) != PureWindowsPath(self.model_store.root):
-            raise ClaimError("Formal listener model store differs from the approved service model store.")
+        verify_listener_model_store(self._approved_path("ollama_log"), self.model_store.root,
+                                    self.listener.identity)
 
     def _snapshot(self, model):
         self.session._check_checkout(self.session.grant.execution_commit)
