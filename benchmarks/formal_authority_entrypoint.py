@@ -28,6 +28,7 @@ from benchmarks.formal_completion_observation import _matches_model, _native_obs
 from benchmarks.formal_execution import ProtectedSession
 from benchmarks.formal_gpu_mapping import protected_mapping_verifier
 from benchmarks.formal_launcher import _verify_native_attempts
+from benchmarks.formal_local_evidence import ArtifactIntegrityError, ArtifactInventory
 from benchmarks.formal_scope import (
     SINGLE_DEVELOPER_SCOPE, authority_binding_bytes, formal_attempt_scope_bytes,
     formal_initial_index, formal_session_scope_bytes,
@@ -459,36 +460,64 @@ def _ledger_evidence(plan):
             "cold_admissions": cold, "attempts": attempts, "dispatch_journal": journal}
 
 
-def _validate_completed_run(plan, index):
+def _validate_completed_run(plan, index, *, expected_index=None, inventory=None):
     """Check actual protected native evidence before reporting a completed local run."""
     reader = comparison._Reader(plan.results)
-    document = comparison._index_document(reader.read(index.name))
+    if expected_index is None:
+        association = comparison._index_document(reader.read(index.name))
+        raise ArtifactIntegrityError("session index", {"path": index.name},
+                                     "The original producer index is unavailable.",
+                                     {"session_id": association.get("session_id")})
+    ref = {"path": index.name, "size_bytes": len(expected_index), "sha256": sha256(expected_index)}
+    data = inventory.add(ref, "session index")
+    document = comparison._index_document(data)
     _require(document["origin"] == "formal_execution" and document["session_id"] == plan.request.session_id
              and document["execution_commit"] == plan.request.execution_commit
              and document["authorization_id"] == plan.request.authorization_id
              and tuple(event["slot_id"] for event in document["events"]) == comparison.SCHEDULE,
              "The completed index does not match the authorized local schedule.")
+    comparison._Session(reader, document, ref["sha256"], None).schedule()
     ledger = _ledger_evidence(plan)
     _require(ledger["excluded_from_formal_review"] and len(ledger["grants"]) == 6
              and all(grant["consumed"] for grant in ledger["grants"])
              and len(ledger["cold_admissions"]) == 6
              and sum(event["kind"] == "dispatch" for event in ledger["dispatch_journal"]) == 800,
              "Protected request or authorization accounting is incomplete.")
-    for event in document["events"]:
-        if event["kind"] == "attempt":
-            manifest = comparison._strict_json(reader.artifact(event["manifest"], "attempt"), "attempt")
-            _require(manifest["status"] == "complete"
-                     and len(event["warmups"]) == (0 if event["slot_id"] == comparison.KEYWORD else 3),
-                     "Attempt or warm-up evidence is incomplete.")
-    _verify_native_attempts(plan.protected, reader, document)
+    inventory.required_documents(document)
+    try:
+        _verify_native_attempts(plan.protected, reader, document, trusted_reader=inventory)
+    except ArtifactIntegrityError:
+        raise
+    except (ClaimError, comparison.EvidenceError, KeyError, TypeError, AttributeError) as exc:
+        raise ArtifactIntegrityError("native corroboration for session index", ref, exc) from exc
+    inventory.validated_index = index.name
 
 
-def _capture_evidence(plan, evidence, index, failure, *, ledger_opened):
+def _capture_evidence(plan, evidence, index, failure, *, ledger_opened, inventory=None, integrity_issue=None):
     """Capture the available prefix, even when a slot never reaches publication."""
-    problems = []
+    problems = [integrity_issue] if integrity_issue is not None else []
     session = plan.request.session_id
+    required = {}
+    if inventory is not None:
+        for key, (area, role, ref, observation) in inventory.references.items():
+            packaged = inventory.packaged_reference(area, ref)
+            required[key] = {**packaged, "role": role, "source_path": ref["path"],
+                             "identity_source": "native_observation" if observation else "original_reference"}
+            try:
+                _path(inventory.readers[area].root / ref["path"], inventory.readers[area].root)
+                data = inventory.recheck(inventory.readers[area], ref, role)
+                destination = evidence / packaged["path"]
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                publish(destination, data)
+            except ArtifactIntegrityError as exc:
+                problems.append(exc.detail)
+            except (OSError, ValueError) as exc:
+                problems.append({"role": role, "expected": ref,
+                                 "observed": {"condition": type(exc).__name__}, "reason": str(exc)})
 
     def retain(source, boundary, relative):
+        if relative.as_posix().casefold() in required:
+            return
         try:
             path = _path(source, boundary)
             with path.open("rb") as stream:
@@ -523,14 +552,36 @@ def _capture_evidence(plan, evidence, index, failure, *, ledger_opened):
             publish(evidence / "ledger-evidence.json", json_bytes(_ledger_evidence(plan)))
         except Exception as exc:
             problems.append({"path": "ledger-evidence.json", "error": type(exc).__name__})
-    artifacts = [{"path": path.relative_to(evidence).as_posix(), "sha256": _digest(path),
-                  "size_bytes": path.stat().st_size}
-                 for path in sorted(evidence.rglob("*")) if path.is_file()]
+    artifacts = []
+    for path in sorted(evidence.rglob("*")):
+        if path.is_dir():
+            continue
+        relative = path.relative_to(evidence).as_posix()
+        try:
+            _path(path, evidence)
+            artifacts.append({"path": relative, "sha256": _digest(path), "size_bytes": path.stat().st_size})
+        except (OSError, ValueError) as exc:
+            problems.append({"path": relative, "error": type(exc).__name__})
+    if inventory is not None:
+        packaged_reader = comparison._Reader(evidence)
+        captured = {artifact["path"]: artifact for artifact in artifacts}
+        for entry in required.values():
+            ref = {key: entry[key] for key in ("path", "sha256", "size_bytes")}
+            try:
+                inventory.recheck(packaged_reader, ref, entry["role"])
+                if captured.get(ref["path"]) != ref:
+                    raise ArtifactIntegrityError(entry["role"], ref, "Package inventory differs from the reference.",
+                                                 captured.get(ref["path"]))
+            except ArtifactIntegrityError as exc:
+                problems.append(exc.detail)
+    complete = (index is not None and inventory is not None and inventory.validated_index == index.name
+                and not failure and not problems)
     publish(evidence / "package.json", json_bytes({
         "designation": DESIGNATION, "acceptance_scope": SINGLE_DEVELOPER_SCOPE, "session_id": session,
         "formal_recommendation": None, "limitations": LIMITATIONS, "artifacts": artifacts,
-        "schedule_state": "completed_local_run" if index and not failure and not problems else "incomplete",
+        "schedule_state": "completed_local_run" if complete else "incomplete",
         "index": index.name if index else None, "failure": failure, "capture_problems": problems,
+        "required_artifacts": list(required.values()),
     }))
     _require(not problems, "Some artifacts could not be captured; the partial package was retained.")
 
@@ -544,6 +595,8 @@ def run(plan, *, expected_plan_sha256):
     failure = None
     primary = None
     ledger_opened = False
+    inventory = None
+    integrity_issue = None
     password = None
     try:
         print("Keep other Ollama clients disconnected for the entire session. "
@@ -569,15 +622,20 @@ def run(plan, *, expected_plan_sha256):
         if session.blocked:
             failure = "protected_schedule_stopped"
         else:
-            _validate_completed_run(plan, index)
+            inventory = ArtifactInventory(_path(plan.results, plan.results, directory=True),
+                                         _path(plan.protected, plan.protected, directory=True))
+            _validate_completed_run(plan, index, expected_index=json_bytes(session.index), inventory=inventory)
     except BaseException as exc:
         primary = exc
         failure = type(exc).__name__
+        if isinstance(exc, ArtifactIntegrityError):
+            integrity_issue = exc.detail
         raise
     finally:
         password = None
         try:
-            _capture_evidence(plan, evidence, index, failure, ledger_opened=ledger_opened)
+            _capture_evidence(plan, evidence, index, failure, ledger_opened=ledger_opened,
+                              inventory=inventory, integrity_issue=integrity_issue)
         except Exception as exc:
             if primary is None:
                 raise

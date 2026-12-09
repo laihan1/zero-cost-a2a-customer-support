@@ -319,9 +319,9 @@ def seal_formal_evidence(ledger, results, index_name, *, expected_index_sha256, 
     return report
 
 
-def _verify_native_attempts(protected, reader, index):
+def _verify_native_attempts(protected, reader, index, *, trusted_reader=None):
     """Require Authority-owned launch, exit and sampler evidence for native LLM slots."""
-    trusted = comparison._Reader(protected)
+    trusted = comparison._Reader(protected) if trusted_reader is None else trusted_reader
     for event in index["events"]:
         if event["kind"] != "attempt" or event["slot_id"] == comparison.KEYWORD:
             continue
