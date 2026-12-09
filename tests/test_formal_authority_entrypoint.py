@@ -154,6 +154,7 @@ def test_plan_substitution_and_refusal_never_open_ledger(tmp_path, monkeypatch):
     protected.mkdir()
     plan = SimpleNamespace(document={"scope": "fixture"}, protected=protected, results=results,
                            request=SimpleNamespace(session_id="test"), expires=expiry(), fresh=lambda **_: None)
+    monkeypatch.setattr(entry, "_check_output_paths", lambda *_: None)
     monkeypatch.setattr(entry, "AuthorityLedger", lambda *_: pytest.fail("Ledger opened without approval"))
     monkeypatch.setattr(entry, "_runner_password", lambda: pytest.fail("Credential requested before approval"))
     actual = entry.confirm_owner
@@ -163,11 +164,29 @@ def test_plan_substitution_and_refusal_never_open_ledger(tmp_path, monkeypatch):
     assert not list(protected.iterdir())
     with pytest.raises(ClaimError, match="refused"):
         entry.run(plan, expected_plan_sha256=sha256(json_bytes(plan.document)))
-    package = json.loads((protected / "single-developer-test/package.json").read_bytes())
+    package = json.loads((entry._package_directory(protected, "test") / "package.json").read_bytes())
     assert package["formal_recommendation"] is None and package["schedule_state"] == "incomplete"
     assert {row["path"] for row in package["artifacts"]} == {"session-decision.json", "session-scope.json"}
     with pytest.raises(FileExistsError):
         entry.run(plan, expected_plan_sha256=sha256(json_bytes(plan.document)))
+
+
+def test_windows_nested_evidence_path_budget_reserves_before_authorization():
+    if entry.os.name != "nt":
+        pytest.skip("Windows path budget")
+    protected = Path("C:/A2A-Benchmark/protected")
+    raw = Path("C:/A2A-Benchmark/raw/benchmark-" + "a" * 32)
+    short = SimpleNamespace(protected=protected, results=raw, request=SimpleNamespace(session_id="session-test"))
+    long = SimpleNamespace(protected=protected, results=raw, request=SimpleNamespace(session_id="a" * 128))
+    assert entry._package_directory(protected, short.request.session_id).parent == protected
+    assert len(entry._package_directory(protected, long.request.session_id).name) == 23
+    assert entry._package_directory(protected, "a" * 128) != entry._package_directory(protected, "b" * 128)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        # This is path planning only, with no access to the production root.
+        monkeypatch.setattr(entry, "_path", lambda path, *_args, **_kwargs: path)
+        entry._check_output_paths(short, entry._package_directory(protected, short.request.session_id))
+        with pytest.raises(ClaimError, match="Windows evidence path"):
+            entry._check_output_paths(long, entry._package_directory(protected, long.request.session_id))
 
 
 def test_runner_password_rejects_echo_fallback(monkeypatch, capsys):

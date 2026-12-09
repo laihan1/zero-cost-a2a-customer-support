@@ -1,6 +1,7 @@
 """Reconcile the completed local schedule against protected dispatch evidence."""
 
 from itertools import chain
+import json
 from math import isfinite
 
 from benchmarks import compare_intent_runs as comparison
@@ -99,12 +100,14 @@ def _probes(document, inventory):
         dispatch = {"context": context, "model": model, "rank": rank, "sequence": sequence}
         identity = {"session_id": session, "probe_id": probe_id, "attempt_id": attempt_id,
                     "kind": kind, "candidate": comparison._model(model)}
+        log = inventory.recheck(raw, probe["producer_log"], probe_id)
         _require(all(probe.get(key) == value for key, value in identity.items())
-                 and inventory.recheck(raw, probe["producer_log"], probe_id) == json_bytes(dispatch),
+                 and comparison._strict_json(log, probe_id) == dispatch
+                 and json_bytes(json.loads(log)) == log,
                  f"{probe_id} does not match its scheduled dispatch")
         records = {}
         for record_kind in ("dispatch", "outcome"):
-            name = f"formal-probe-{record_kind}-{sha256(json_bytes(dispatch))}.json"
+            name = f"formal-probe-{record_kind}-{sha256(log)}.json"
             expected_paths.add(name)
             record = comparison._strict_json(inventory.read(name), name)
             _require(record.get("origin") == "authority_native_runner" and record.get("context") == dispatch,

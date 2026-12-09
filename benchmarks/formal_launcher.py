@@ -325,11 +325,15 @@ def _verify_native_attempts(protected, reader, index, *, trusted_reader=None):
     for event in index["events"]:
         if event["kind"] != "attempt" or event["slot_id"] == comparison.KEYWORD:
             continue
-        manifest = comparison._strict_json(reader.artifact(event["manifest"], "attempt"), "attempt")
+        manifest_bytes = reader.artifact(event["manifest"], "attempt")
+        manifest = comparison._strict_json(manifest_bytes, "attempt")
         if manifest["status"] != "complete":
             continue
         context = manifest["context"]
-        digest = sha256(json_bytes(context))
+        context_bytes = json_bytes(json.loads(manifest_bytes)["context"])
+        if comparison._strict_json(context_bytes, "native context") != context:
+            raise ClaimError("Native context cannot be represented as canonical writer bytes.")
+        digest = sha256(context_bytes)
         process, exit_record, monitor = (
             comparison._strict_json(trusted.read(f"formal-{kind}-{digest}.json"), "native observation")
             for kind in ("process", "exit", "monitor")
@@ -390,6 +394,7 @@ class FormalIndexProducer:
         publish(reader.root.joinpath(*reference["path"].split("/")), calibration.payload)
         self.reader = reader
         self._draft_bytes = json_bytes(draft)
+        self.published_index = None
         self.mapping = approved if "mapping_binding" in draft else None
 
     def publish_index(self, events):
@@ -400,5 +405,7 @@ class FormalIndexProducer:
         session = comparison._Session(self.reader, index, "", None)
         session.schedule()
         path = self.reader.root / f"{index['session_id']}-index.json"
-        publish(path, json_bytes(index))
+        payload = json_bytes(index)
+        publish(path, payload)
+        self.published_index = (path, payload)
         return path

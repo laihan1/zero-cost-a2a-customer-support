@@ -24,15 +24,21 @@ class ArtifactInventory:
         self.validated_index = None
         self.validated_ledger = None
         self.dispatch_accounting = None
+        self.prefix_problems = None
 
     def add(self, ref, role, *, area="raw"):
-        data = self.recheck(self.readers[area], ref, role)
-        path = f"{area}/{ref['path']}"
-        key = path.casefold()
-        if key in self.references:
-            raise ArtifactIntegrityError(role, ref, "Conflicting or reused artifact path.", self.references[key][2])
-        self.references[key] = (area, role, dict(ref), False)
-        return data
+        try:
+            data = self.recheck(self.readers[area], ref, role)
+            key = f"{area}/{ref['path']}".casefold()
+            if key in self.references:
+                raise ArtifactIntegrityError(role, ref, "Conflicting or reused artifact path.", self.references[key][2])
+            self.references[key] = (area, role, dict(ref), False)
+            return data
+        except ArtifactIntegrityError as exc:
+            if self.prefix_problems is None:
+                raise
+            self.prefix_problems.append(exc.detail)
+            return None
 
     def read(self, path):
         """Capture the exact bytes passed to protected native corroboration."""
@@ -67,7 +73,7 @@ class ArtifactInventory:
                     observed = {"condition": str(read_error)}
             raise ArtifactIntegrityError(role, ref, exc, observed) from exc
 
-    def required_documents(self, document):
+    def required_documents(self, document, *, prefix=False):
         self.add(document.get("calibration"), "calibration")
         for event in document["events"]:
             slot = event["slot_id"]
@@ -76,37 +82,56 @@ class ArtifactInventory:
                 continue
             self.add(event.get("pending"), f"{slot} pending manifest")
             manifest = self._document(event.get("manifest"), f"{slot} final manifest")
-            if manifest.get("status") != "complete":
+            if not prefix and manifest.get("status") != "complete":
                 raise ArtifactIntegrityError(slot, event["manifest"], "Attempt is not complete.")
             provenance = self._document(event.get("provenance"), f"{slot} provenance")
-            self.add(provenance.get("producer_log"), f"{slot} producer log")
+            if provenance:
+                self.add(provenance.get("producer_log"), f"{slot} producer log")
             artifacts = manifest.get("artifacts")
+            if prefix and not manifest:
+                artifacts = {}
             if not isinstance(artifacts, dict) or artifacts.keys() != {"raw", "score", "runner_evidence", "monitoring"}:
-                raise ArtifactIntegrityError(slot, event["manifest"], "Missing or invalid attempt artifact map.")
+                issue = ArtifactIntegrityError(slot, event["manifest"], "Missing or invalid attempt artifact map.")
+                if not prefix:
+                    raise issue
+                self.prefix_problems.append(issue.detail)
+                artifacts = artifacts if isinstance(artifacts, dict) else {}
             for name, ref in artifacts.items():
                 if name == "monitoring" and slot == comparison.KEYWORD and ref is None:
                     continue
+                if prefix and manifest.get("status") != "complete" and ref is None:
+                    continue
                 self.add(ref, f"{slot} {name}")
             warmups = event["warmups"]
-            if len(warmups) != (0 if slot == comparison.KEYWORD else 3):
-                raise ArtifactIntegrityError(slot, None, "Missing original warm-up references.",
-                                             {"count": len(warmups)})
+            if (not prefix or manifest.get("status") == "complete") and len(warmups) != (0 if slot == comparison.KEYWORD else 3):
+                issue = ArtifactIntegrityError(slot, None, "Missing original warm-up references.", {"count": len(warmups)})
+                if not prefix:
+                    raise issue
+                self.prefix_problems.append(issue.detail)
             for rank, ref in enumerate(warmups, 1):
                 self._probe(ref, f"{slot} warm-up {rank}")
 
     def _document(self, ref, role):
         data = self.add(ref, role)
+        if data is None:
+            return {}
         try:
             document = comparison._strict_json(data, role)
             if isinstance(document, dict):
                 return document
         except comparison.EvidenceError as exc:
-            raise ArtifactIntegrityError(role, ref, exc) from exc
-        raise ArtifactIntegrityError(role, ref, "Evidence must be a JSON object.")
+            issue = ArtifactIntegrityError(role, ref, exc)
+        else:
+            issue = ArtifactIntegrityError(role, ref, "Evidence must be a JSON object.")
+        if self.prefix_problems is None:
+            raise issue
+        self.prefix_problems.append(issue.detail)
+        return {}
 
     def _probe(self, ref, role):
         probe = self._document(ref, role)
-        self.add(probe.get("producer_log"), f"{role} producer log")
+        if probe:
+            self.add(probe.get("producer_log"), f"{role} producer log")
 
     def packaged_reference(self, area, ref):
         return {**ref, "path": (Path(area) / ref["path"]).as_posix()}

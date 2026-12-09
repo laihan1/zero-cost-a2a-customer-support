@@ -70,7 +70,8 @@ def evidence_tree(tmp_path, monkeypatch):
         attempt, grant = f"attempt-{slot}", f"grant-{slot}"
         model = comparison.SLOTS.get(slot)
         context = {"session_id": "local-test", "slot_id": slot, "attempt_id": attempt,
-                   "candidate": comparison._model(model) if model else None}
+                   "candidate": comparison._model(model) if model else None,
+                   "effective_config": {**comparison.FIXED_SETTINGS, "model": model} if model else None}
         plan.test_ledger["attempts"].append(dict(attempt=attempt, slot=slot, authorization_id=grant, state="final"))
         plan.test_ledger["grants"].append({"id": grant, "consumed": True, "binding": {
             "kind": "attempt_execution_authorization", "session_id": "local-test", "execution_commit": "a" * 40,
@@ -127,6 +128,41 @@ def evidence_tree(tmp_path, monkeypatch):
 
 def validate(plan, filename, index, inventory):
     entry._validate_completed_run(plan, filename, expected_index=json_bytes(index), inventory=inventory)
+
+
+@pytest.mark.parametrize("change", [None, "missing", "substituted", "missing-score"])
+def test_recover_authoritative_keyword_prefix(evidence_tree, change):
+    plan, package, filename, index = evidence_tree
+    index["events"] = index["events"][:1]
+    payload = json_bytes(index)
+    source = plan.results / filename
+    source.write_bytes(payload)
+    if change == "missing":
+        source.unlink()
+    elif change == "substituted":
+        source.write_bytes(json_bytes({**index, "events": []}))
+    elif change == "missing-score":
+        (plan.results / "keyword/score.json").unlink()
+    recovered, inventory = entry._recover_prefix(plan, (source, payload))
+    if change:
+        with pytest.raises(ClaimError, match="partial package"):
+            entry._capture_evidence(plan, package, recovered, "SyntheticColdStop",
+                                    ledger_opened=False, inventory=inventory)
+    else:
+        entry._capture_evidence(plan, package, recovered, "SyntheticColdStop", ledger_opened=False, inventory=inventory)
+    report = json.loads((package / "package.json").read_bytes())
+    assert report["schedule_state"] == "incomplete"
+    assert report["formal_recommendation"] is None
+    assert (package / "raw/keyword/result.json").is_file()
+    if change in ("missing", "substituted"):
+        assert report["index"] is None and report["index_artifact"] is None
+    else:
+        assert report["index"] == filename.name
+        assert report["index_artifact"]["sha256"] == sha256(payload)
+        if change is None:
+            for item in report["required_artifacts"]:
+                actual = (package / item["path"]).read_bytes()
+                assert sha256(actual) == item["sha256"] and len(actual) == item["size_bytes"]
 
 
 def test_exact_required_bytes_are_packaged(evidence_tree):
@@ -242,6 +278,8 @@ def test_ledger_change_during_capture_keeps_package_incomplete(evidence_tree):
         "path": "ledger-evidence.json", "error": "Protected dispatch evidence changed during capture.",
     }]
     assert (package / "ledger-evidence.json").read_bytes() == json_bytes(plan.test_ledger)
+    dataset = report["dataset_artifact"]
+    assert sha256((package / dataset["path"]).read_bytes()) == dataset["sha256"] == comparison.scorer.APPROVED_SHA256
 
 
 @pytest.mark.parametrize(("path", "replacement", "message"), [

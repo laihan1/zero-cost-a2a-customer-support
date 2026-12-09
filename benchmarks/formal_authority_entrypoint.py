@@ -506,7 +506,9 @@ def _capture_evidence(plan, evidence, index, failure, *, ledger_opened, inventor
     problems = [integrity_issue] if integrity_issue is not None else []
     session = plan.request.session_id
     required = {}
+    dataset_artifact = None
     if inventory is not None:
+        problems.extend(inventory.prefix_problems or ())
         for key, (area, role, ref, observation) in inventory.references.items():
             packaged = inventory.packaged_reference(area, ref)
             required[key] = {**packaged, "role": role, "source_path": ref["path"],
@@ -556,6 +558,17 @@ def _capture_evidence(plan, evidence, index, failure, *, ledger_opened, inventor
             # A deliberately retained unrelated record must not publish as this session's evidence.
             problems.append({"path": path.name, "error": type(exc).__name__})
     if ledger_opened:
+        if index is not None:
+            try:
+                dataset = runner.DATASET_PATH.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+                _require(sha256(dataset) == APPROVED_SHA256, "Frozen Dataset v1 fingerprint changed during capture.")
+                name = "intent_cases_v1.json"
+                destination = evidence / name
+                publish(destination, dataset)
+                _require(_digest(destination) == APPROVED_SHA256, "Packaged Dataset v1 fingerprint differs.")
+                dataset_artifact = {"path": name, "sha256": APPROVED_SHA256, "size_bytes": len(dataset)}
+            except (OSError, ValueError) as exc:
+                problems.append({"path": "intent_cases_v1.json", "error": str(exc)})
         try:
             ledger = json_bytes(_ledger_evidence(plan))
             destination = evidence / "ledger-evidence.json"
@@ -575,6 +588,8 @@ def _capture_evidence(plan, evidence, index, failure, *, ledger_opened, inventor
             artifacts.append({"path": relative, "sha256": _digest(path), "size_bytes": path.stat().st_size})
         except (OSError, ValueError) as exc:
             problems.append({"path": relative, "error": type(exc).__name__})
+    if dataset_artifact is not None and dataset_artifact not in artifacts:
+        problems.append({"path": "intent_cases_v1.json", "error": "Packaged dataset differs from the frozen reference."})
     if inventory is not None:
         packaged_reader = comparison._Reader(evidence)
         captured = {artifact["path"]: artifact for artifact in artifacts}
@@ -594,16 +609,76 @@ def _capture_evidence(plan, evidence, index, failure, *, ledger_opened, inventor
         "formal_recommendation": None, "limitations": LIMITATIONS, "artifacts": artifacts,
         "schedule_state": "completed_local_run" if complete else "incomplete",
         "index": index.name if index else None, "failure": failure, "capture_problems": problems,
+        "index_artifact": next((entry for entry in required.values()
+                                if entry["role"] == "session index"), None),
+        "dataset_artifact": dataset_artifact,
         "required_artifacts": list(required.values()),
         "dispatch_accounting": inventory.dispatch_accounting if complete else None,
     }))
     _require(not problems, "Some artifacts could not be captured; the partial package was retained.")
 
 
+def _package_directory(protected, session_id):
+    return protected / f"sd-{sha256(session_id.encode('ascii'))[:20]}"
+
+
+def _check_output_paths(plan, evidence):
+    _path(plan.protected, plan.protected, directory=True)
+    _path(plan.results, plan.results, directory=True)
+    if os.name != "nt":
+        return
+    session = plan.request.session_id
+    attempt = "attempt-" + "a" * 32
+    slot = max((comparison.KEYWORD, *formal.SLOTS), key=len)
+    subtree = Path("formal") / session / slot / attempt
+    for root in (plan.results, evidence / "raw"):
+        directory = root / subtree
+        for path in (directory / f"score-v1-{'a' * 64}.json", directory / ".formal-aaaaaaaa",
+                     root / f"{session}-index.json"):
+            units = len(str(path).encode("utf-16-le")) // 2
+            _require(units < 260, "Planned Windows evidence path exceeds the supported path budget.")
+
+
+def _recover_prefix(plan, published):
+    inventory = ArtifactInventory(plan.results, plan.protected)
+    inventory.prefix_problems = []
+    if published is None:
+        inventory.prefix_problems.append(ArtifactIntegrityError(
+            "session index", None, "No authoritative prefix index was published.",
+        ).detail)
+        return None, inventory
+    path, payload = published
+    ref = {"path": path.name, "size_bytes": len(payload), "sha256": sha256(payload)}
+    if path != plan.results / f"{plan.request.session_id}-index.json":
+        inventory.prefix_problems.append(ArtifactIntegrityError(
+            "session index", ref, "The producer returned an unexpected index path.",
+        ).detail)
+        return None, inventory
+    data = inventory.add(ref, "session index")
+    if data is None:
+        return None, inventory
+    try:
+        document = comparison._index_document(data)
+        _require(document["origin"] == "formal_execution" and document["session_id"] == plan.request.session_id
+                 and document["execution_commit"] == plan.request.execution_commit
+                 and document["authorization_id"] == plan.request.authorization_id,
+                 "Prefix index identity differs from the authorized session.")
+        comparison._Session(inventory.readers["raw"], document, ref["sha256"], None).schedule()
+    except (ClaimError, comparison.EvidenceError) as exc:
+        inventory.references.pop(f"raw/{path.name}".casefold(), None)
+        inventory.prefix_problems.append(ArtifactIntegrityError("session index", ref, exc).detail)
+        return None, inventory
+    inventory.required_documents(document, prefix=True)
+    return path, inventory
+
+
 def run(plan, *, expected_plan_sha256):
     _require(sha256(json_bytes(plan.document)) == expected_plan_sha256, "Displayed plan digest does not match.")
     plan.fresh(initial=True)
-    evidence = plan.protected / f"single-developer-{plan.request.session_id}"
+    evidence = _package_directory(plan.protected, plan.request.session_id)
+    _check_output_paths(plan, evidence)
+    _require(not (plan.protected / f"single-developer-{plan.request.session_id}").exists(),
+             "A legacy evidence reservation already exists.")
     evidence.mkdir()  # Exclusive reservation persists even on refusal or crash.
     index = None
     failure = None
@@ -612,6 +687,7 @@ def run(plan, *, expected_plan_sha256):
     inventory = None
     integrity_issue = None
     password = None
+    session = None
     try:
         print("Keep other Ollama clients disconnected for the entire session. "
               "Approve only after confirming this exclusive operational window.", flush=True)
@@ -648,6 +724,8 @@ def run(plan, *, expected_plan_sha256):
     finally:
         password = None
         try:
+            if session is not None and inventory is None:
+                index, inventory = _recover_prefix(plan, session.producer.published_index)
             _capture_evidence(plan, evidence, index, failure, ledger_opened=ledger_opened,
                               inventory=inventory, integrity_issue=integrity_issue)
         except Exception as exc:
