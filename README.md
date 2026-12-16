@@ -8,6 +8,16 @@ A multi-agent customer support system built using the Agent-to-Agent (A2A) Proto
 ![Tests](https://img.shields.io/badge/tests-126%20passed-brightgreen)
 ![Paid API Cost](https://img.shields.io/badge/paid%20API%20cost-RM0-brightgreen)
 
+## Engineering Portfolio & Latest Development
+
+This five-agent A2A customer support prototype uses a Supervisor to route requests to Support, Order, Refund, and Product agents. The `main` branch represents the Phase 4 rule-based baseline. The `feature/phase-5-local-llm` branch implements local Ollama intent classification with deterministic keyword fallback.
+
+- [Technical Case Study](https://github.com/laihan1/zero-cost-a2a-customer-support/blob/feature/phase-5-local-llm/docs/portfolio/A2A_AI_ENGINEER_CASE_STUDY.md)
+- [AI Engineer Interview Guide](https://github.com/laihan1/zero-cost-a2a-customer-support/blob/feature/phase-5-local-llm/docs/portfolio/A2A_AI_ENGINEER_INTERVIEW_GUIDE.md)
+- [OFFLINE-002 Mock Evidence Report](https://github.com/laihan1/zero-cost-a2a-customer-support/blob/feature/phase-5-local-llm/benchmarks/OFFLINE_002_MOCK_EVIDENCE_REPORT.md)
+
+The OFFLINE-001 keyword-only evaluation covered **200 approved cases** and achieved **42.00% accuracy** and **39.38% macro-F1**. Full-dataset LLM accuracy remains unmeasured.
+
 ## Project Overview
 
 Traditional customer support chatbots often rely on a single system to handle multiple responsibilities.
