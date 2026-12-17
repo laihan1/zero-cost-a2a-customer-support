@@ -1,0 +1,106 @@
+name: Deploy A2A Portfolio Demo
+
+'on':
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: a2a-portfolio-pages
+  cancel-in-progress: false
+
+env:
+  DEMO_COMMIT: 324240aecfcac59016044e11dea4019417d7399c
+
+jobs:
+  build:
+    if: github.repository == 'laihan1/zero-cost-a2a-customer-support' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout approved Demo commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: laihan1/zero-cost-a2a-customer-support
+          ref: ${{ env.DEMO_COMMIT }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify and stage the four static files
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$DEMO_COMMIT"
+          python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import stat
+          import tempfile
+
+          approved = {
+              "index.html": (5684, "81568723e830b142e7c596f6bd66b264cfd957c8eb34bf1280b2ff565ebe0236"),
+              "styles.css": (6175, "72e19b93e0d8fa512fd2b59ae02dd88ee45fa1d6b623c8d0eb64911f3fc84de4"),
+              "scenarios.js": (2809, "7f2859b85bc5cfe017d51fd2d684162c8d71e0574d64954a5050d8d4e4915564"),
+              "demo.js": (4890, "977efd532ef9096162f11d5fe92b01e31e8c48bca3746568bbeb33d3cd679d6e"),
+          }
+
+          workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+          source = workspace / "docs" / "demo"
+          if not all(stat.S_ISDIR(path.lstat().st_mode) for path in (source.parent, source)):
+              raise SystemExit("Demo path must contain real directories.")
+          artifact = Path(tempfile.mkdtemp(prefix="a2a-pages-", dir=os.environ["RUNNER_TEMP"]))
+
+          def verify_manifest(directory):
+              if {entry.name for entry in directory.iterdir()} != approved.keys():
+                  raise SystemExit(f"Unexpected file inventory in {directory.name}.")
+
+          def verified_bytes(path, expected_size, expected_hash):
+              info = path.lstat()
+              if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                  raise SystemExit(f"Expected a regular, unlinked file: {path.name}")
+              if info.st_size != expected_size:
+                  raise SystemExit(f"Size mismatch: {path.name}")
+              data = path.read_bytes()
+              if len(data) != expected_size or hashlib.sha256(data).hexdigest() != expected_hash:
+                  raise SystemExit(f"Integrity mismatch: {path.name}")
+              return data
+
+          verify_manifest(source)
+          for name, expected in approved.items():
+              data = verified_bytes(source / name, *expected)
+              with (artifact / name).open("xb") as output:
+                  output.write(data)
+
+          verify_manifest(artifact)
+          for name, expected in approved.items():
+              verified_bytes(artifact / name, *expected)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"path={artifact}\n")
+          PY
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          name: github-pages
+          path: ${{ steps.stage.outputs.path }}
+
+  deploy:
+    if: github.repository == 'laihan1/zero-cost-a2a-customer-support' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: github-pages
