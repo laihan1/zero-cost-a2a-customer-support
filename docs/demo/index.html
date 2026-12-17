@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A scripted walkthrough of a five-agent A2A customer support system.">
+  <title>A2A Customer Support Demo</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./scenarios.js" defer></script>
+  <script src="./demo.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <span class="brand"><span class="brand-mark" aria-hidden="true">A2A</span> Customer Support</span>
+      <span class="simulation">SIMULATION — PREDEFINED SCENARIOS</span>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="intro">
+      <h1>Follow a customer request.</h1>
+      <p>Scripted browser playback. No live A2A connections, backend telemetry, or model calls.</p>
+    </div>
+    <noscript><p>Enable JavaScript to play the predefined scenarios. The evidence below remains available.</p></noscript>
+    <div class="scenario-picker" role="group" aria-label="Choose a scenario">
+      <button type="button" data-scenario="support" aria-pressed="false" disabled>Support</button>
+      <button type="button" data-scenario="order" aria-pressed="false" disabled>Order</button>
+      <button type="button" data-scenario="refund" aria-pressed="true" disabled>Refund</button>
+      <button type="button" data-scenario="product" aria-pressed="false" disabled>Product</button>
+    </div>
+    <div class="workspace">
+      <section class="panel chat" aria-labelledby="chat-heading">
+        <h2 id="chat-heading">Customer Chat</h2>
+        <div class="message">
+          <h3>Customer message · Scripted</h3>
+          <p id="customer-message"></p>
+        </div>
+        <div class="message reply">
+          <h3>Simulated response</h3>
+          <p id="response">The response appears at the final step.</p>
+          <p class="note" id="response-note" hidden></p>
+        </div>
+      </section>
+      <section class="panel collaboration" aria-labelledby="graph-heading">
+        <h2 id="graph-heading">Agent Collaboration</h2>
+        <p class="mode">Scripted keyword-route example — No live inference</p>
+        <div class="graph">
+          <div class="node supervisor" data-agent="Supervisor"><strong>Supervisor</strong><span data-node-state></span></div>
+          <div class="branches">
+            <div class="node" data-agent="Support"><strong>Support</strong><span data-node-state></span></div>
+            <div class="node" data-agent="Order"><strong>Order</strong><span data-node-state></span></div>
+            <div class="node" data-agent="Refund"><strong>Refund</strong><span data-node-state></span></div>
+            <div class="node" data-agent="Product"><strong>Product</strong><span data-node-state></span></div>
+          </div>
+          <p class="dependency" id="dependency" hidden>Refund → Order lookup · Order → Refund status</p>
+        </div>
+        <p class="route"><strong>Scripted route</strong><span id="route"></span></p>
+      </section>
+      <section class="panel events" aria-labelledby="timeline-heading">
+        <h2 id="timeline-heading">Execution Timeline</h2>
+        <ol id="timeline"></ol>
+      </section>
+    </div>
+    <section class="playback" aria-label="Scenario playback">
+      <div class="playback-status">
+        <p id="status" role="status" aria-live="polite" aria-atomic="true">Ready to play.</p>
+        <label for="progress" id="step-count">Step 0</label>
+        <progress id="progress" value="0" max="1"></progress>
+      </div>
+      <div class="controls" role="group" aria-label="Playback controls">
+        <button class="primary" type="button" id="play" disabled>Play</button>
+        <button type="button" id="pause" disabled>Pause</button>
+        <button type="button" id="next" disabled>Next Step</button>
+        <button type="button" id="replay" disabled>Replay</button>
+        <button type="button" id="reset" disabled>Reset</button>
+      </div>
+    </section>
+    <details class="evidence">
+      <summary>Evidence &amp; Limitations</summary>
+      <div class="evidence-grid">
+        <section>
+          <h3>OFFLINE-001 · Measured keyword-only evaluation</h3>
+          <p>200 approved cases, 84 correct and 116 incorrect. Accuracy: <strong>42.00%</strong>. Macro-F1: <strong>39.38%</strong>.</p>
+          <a href="https://github.com/laihan1/zero-cost-a2a-customer-support/blob/feature/phase-5-local-llm/docs/portfolio/A2A_AI_ENGINEER_CASE_STUDY.md">Technical Case Study</a>
+        </section>
+        <section>
+          <h3>OFFLINE-002 · Historical synthetic workflow</h3>
+          <p>1,000 synthetic dispatches and 1,000 corresponding outcomes. The 818 scheduled synthetic requests comprise 800 worker calls, 6 cold probes and 12 warm-up probes. No unified 818-entry transport log was verified. The fixture returned a fixed <code>order</code> intent without real LLM inference.</p>
+          <a href="https://github.com/laihan1/zero-cost-a2a-customer-support/blob/feature/phase-5-local-llm/benchmarks/OFFLINE_002_MOCK_EVIDENCE_REPORT.md">Mock Evidence Report</a>
+        </section>
+        <section>
+          <h3>Measurement and authorization limits</h3>
+          <p>Full-dataset LLM accuracy remains unmeasured. Formal Benchmark: <strong>LOCKED</strong>. Actual inference authorization: <strong>0/818</strong>. Step 2B.3.3: <strong>BLOCKED / DEFERRED</strong>.</p>
+          <p>RM0 refers to additional paid API expenditure. Hardware, electricity, and engineering time remain part of total cost.</p>
+        </section>
+      </div>
+    </details>
+  </main>
+</body>
+</html>
